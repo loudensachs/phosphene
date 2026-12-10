@@ -11,7 +11,8 @@ const http = require('node:http');
 const https = require('node:https');
 const { spawn, spawnSync } = require('node:child_process');
 
-const DIR = path.join(os.homedir(), 'Movies', 'Phosphene', 'Stock');
+const plat = require('./platform.cjs');
+const DIR = path.join(plat.VIDEOS_DIR, 'Phosphene', 'Stock');
 const UA = 'PhospheneStock/1.0 (desktop video app)';
 // hosts the JSON proxy may reach (used for endpoints that do not send CORS headers to the renderer)
 const PROXY_HOSTS = ['images-assets.nasa.gov', 'images-api.nasa.gov', 'archive.org', 'commons.wikimedia.org'];
@@ -152,11 +153,7 @@ async function remove(name) {
   return true;
 }
 
-function ffmpegPath() {
-  for (const p of ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg']) if (fs.existsSync(p)) return p;
-  const r = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['ffmpeg']);
-  return (r.status === 0 && r.stdout.toString().split('\n')[0].trim()) || null;
-}
+const ffmpegPath = plat.ffmpegPath;
 
 /**
  * Convert a library clip to H.264/AAC MP4 (≤1080p). Replaces the original and moves its sidecar.
@@ -164,7 +161,7 @@ function ffmpegPath() {
  */
 async function convert(name, onProgress) {
   const bin = ffmpegPath();
-  if (!bin) return { error: 'ffmpeg was not found. Install it (brew install ffmpeg) to convert clips.' };
+  if (!bin) return { error: 'ffmpeg was not found. Install it (' + plat.FFMPEG_HINT + ') to convert clips.' };
   let src;
   try { src = inDir(path.basename(name)); await fsp.access(src); } catch { return { error: 'Clip not found in the library.' }; }
   const base = path.basename(src, path.extname(src));

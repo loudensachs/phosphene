@@ -35,6 +35,7 @@ export function App() {
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.toLowerCase();
       if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? project.redo() : project.undo(); }
+      else if (e.ctrlKey && !e.metaKey && k === 'y') { e.preventDefault(); project.redo(); }
       else if (mod && k === 's') { e.preventDefault(); void saveProject(e.shiftKey); }
       else if (mod && k === 'o') { e.preventDefault(); void openProject(); }
       else if (mod && k === 'n') { e.preventDefault(); void newProject(); }

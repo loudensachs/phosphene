@@ -301,7 +301,7 @@ function ExprLine({ node, p, i, n, src, live }: { node: NodeData; p: ParamDef; i
 function FileCtl({ node, name, value, accept }: { node: NodeData; name: string; value: string; accept?: string }) {
   return (
     <>
-      <span className="dim mono" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 10.5 }}>{value ? value.split('/').pop() : 'No file'}</span>
+      <span className="dim mono" style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 10.5 }}>{value ? value.split(/[\\/]/).pop() : 'No file'}</span>
       <button className="btn sm" onClick={async () => {
         const { host } = await import('./host');
         const { media } = await import('./media');

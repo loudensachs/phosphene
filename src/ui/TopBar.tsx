@@ -69,7 +69,7 @@ export function TitleBar({ onExport }: { onExport(): void }) {
   const [menu, setMenu] = useState<{ k: string; x: number; y: number } | null>(null);
   const q = engine.quality;
   const recent = recentProjects();
-  const folder = (p: string) => { const parts = p.split('/'); return parts.length > 2 ? parts[parts.length - 2] : ''; };
+  const folder = (p: string) => { const parts = p.split(/[\\/]/); return parts.length > 2 ? parts[parts.length - 2] : ''; };
   const menus: Record<string, CtxItem[]> = {
     File: [
       { label: 'New Project', hint: '⌘N', run: () => void newProject() },

@@ -1,5 +1,6 @@
 // Network editor: custom canvas renderer with live node thumbnails composited from a WebGPU atlas.
 import { useEffect, useRef, useState } from 'react';
+import { keyHint } from './host';
 import { CtxMenu, type CtxItem } from './Fields';
 import type { NodeData, OpDef } from '../nerve/types';
 import { getOp } from '../nerve/registry';
@@ -583,7 +584,7 @@ export function Graph() {
       <div className="graph-tools"><button className="btn sm" title="Lay the network out by data flow (L)" onClick={() => { tidy(ui.get().groupView); requestAnimationFrame(frameAll); }}>Tidy</button></div>
       <div className="graph-hint">
         <span><span className="kbd">Tab</span>Add operator</span><span><span className="kbd">D</span>Display</span>
-        <span><span className="kbd">B</span>Bypass</span><span><span className="kbd">+</span>Click a wire's notch to insert</span><span><span className="kbd">⌥</span>Click a wire to cut</span><span><span className="kbd">⌘G</span>Group</span><span><span className="kbd">H</span>Frame all</span><span><span className="kbd">Space</span>Play</span>
+        <span><span className="kbd">B</span>Bypass</span><span><span className="kbd">+</span>Click a wire's notch to insert</span><span><span className="kbd">{keyHint('⌥')}</span>Click a wire to cut</span><span><span className="kbd">{keyHint('⌘G')}</span>Group</span><span><span className="kbd">H</span>Frame all</span><span><span className="kbd">Space</span>Play</span>
       </div>
     </div>
   );

@@ -26,7 +26,7 @@
     "dev": "vite",
     "build": "vite build",
     "app": "electron .",
-    "start": "concurrently -k -n vite,app \"vite\" \"wait-on tcp:5173 && PHOSPHENE_DEV=1 electron .\"",
+    "start": "concurrently -k -n vite,app \"vite\" \"wait-on http://localhost:5173 && electron . --dev\"",
     "typecheck": "tsc --noEmit",
     "check:wgsl": "tsx scripts/check-wgsl.ts"
   },

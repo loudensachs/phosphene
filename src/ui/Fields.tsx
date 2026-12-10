@@ -2,6 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { fmt } from './state';
+import { host, keyHint } from './host';
 
 interface NumProps {
   value: number; onChange(v: number): void; onCommit?(): void;
@@ -27,7 +28,7 @@ export function Num({ value, onChange, onCommit, min, max, step, unit, int, def,
 
   const down = (e: React.PointerEvent) => {
     if (edit !== null || e.button !== 0) return;
-    if (e.metaKey && def !== undefined) { onChange(def); onCommit?.(); return; }
+    if ((e.metaKey || (!host.mac && e.ctrlKey)) && def !== undefined) { onChange(def); onCommit?.(); return; }
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     drag.current = { x: e.clientX, v: value, moved: false };
   };
@@ -133,7 +134,7 @@ export function CtxMenu({ x, y, items, onClose }: { x: number; y: number; items:
     <Pop x={x} y={y} onClose={onClose} className="ctx">
       {items.map((it, i) => it.sep ? <div key={i} className="ctx-sep" onPointerEnter={() => setOpen(null)} />
         : it.sub ? <SubItem key={i} it={it} open={open === i} onOpen={() => setOpen(i)} onClose={onClose} />
-        : <button key={i} className="ctx-item" disabled={it.disabled} onPointerEnter={() => setOpen(null)} onClick={() => { onClose(); it.run?.(); }}>{it.label}<span>{it.hint}</span></button>)}
+        : <button key={i} className="ctx-item" disabled={it.disabled} onPointerEnter={() => setOpen(null)} onClick={() => { onClose(); it.run?.(); }}>{it.label}<span>{keyHint(it.hint)}</span></button>)}
     </Pop>
   );
 }
@@ -158,7 +159,7 @@ function SubItem({ it, open, onOpen, onClose }: { it: CtxItem; open: boolean; on
       {open && !empty && (
         <div ref={sub} className="pop ctx ctx-sub" style={{ position: 'fixed', left: pos?.x ?? -9999, top: pos?.y ?? -9999 }}>
           {it.sub!.map((c, j) => c.sep ? <div key={j} className="ctx-sep" />
-            : <button key={j} className="ctx-item" disabled={c.disabled} onClick={() => { onClose(); c.run?.(); }}>{c.label}<span>{c.hint}</span></button>)}
+            : <button key={j} className="ctx-item" disabled={c.disabled} onClick={() => { onClose(); c.run?.(); }}>{c.label}<span>{keyHint(c.hint)}</span></button>)}
         </div>
       )}
     </>

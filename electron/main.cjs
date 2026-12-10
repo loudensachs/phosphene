@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 
 app.setName('Phosphene');
+if (process.platform === 'win32') app.setAppUserModelId('com.loudensachs.phosphene');
 // scripted test runs get their own profile so they can never touch the recovery file, recents or settings of a real session
 if (process.env.PHOSPHENE_SHOT) app.setPath('userData', require('node:fs').mkdtempSync(require('node:path').join(require('node:os').tmpdir(), 'phosphene-test-')));
 app.commandLine.appendSwitch('enable-unsafe-webgpu');
@@ -14,7 +15,7 @@ app.commandLine.appendSwitch('enable-features', 'WebGPU');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 
-const DEV = !!process.env.PHOSPHENE_DEV;
+const DEV = !!process.env.PHOSPHENE_DEV || process.argv.includes('--dev');
 
 // media:// streams local video/image files with range support so large clips never load into memory
 protocol.registerSchemesAsPrivileged([{ scheme: 'media', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true, bypassCSP: true } }]);
@@ -42,7 +43,8 @@ function create() {
     width: 1680, height: 1020, minWidth: 1100, minHeight: 640,
     backgroundColor: '#0c0c0d', show: false,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    trafficLightPosition: { x: 12, y: 9 },
+    ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 12, y: 9 } } : { autoHideMenuBar: true }),
+    icon: path.join(__dirname, '..', 'build', 'icon.png'),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: false, backgroundThrottling: false },
   });
   win.once('ready-to-show', () => win.show());
@@ -168,6 +170,10 @@ app.whenReady().then(() => {
   const ok = new Set(['media', 'midi', 'midiSysex', 'fullscreen', 'window-management']);
   session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(ok.has(perm)));
   session.defaultSession.setPermissionCheckHandler((_wc, perm) => ok.has(perm));
+  // Windows/Linux: the editor draws its own menus in the title bar, so drop Electron's default File/Edit/View bar
+  if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
+  // Windows/Linux: a .phos file opened from Explorer arrives on the command line
+  if (process.platform !== 'darwin' && !pendingOpen) pendingOpen = process.argv.slice(1).find(a => /\.phos$/i.test(a)) || null;
   serveMedia(); create();
 });
 app.on('window-all-closed', () => app.quit());

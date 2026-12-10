@@ -73,6 +73,13 @@ function browserPick(accept: string): Promise<PickedFile | null> {
   });
 }
 
+/** Shortcut hints are written with Mac symbols; elsewhere show them as Ctrl+Shift+Alt names. */
+export function keyHint(h: string | undefined): string | undefined {
+  if (!h || !native || native.platform === 'darwin') return h;
+  return h.replace(/⌃/g, 'Ctrl+').replace(/⇧/g, 'Shift+').replace(/⌥/g, 'Alt+').replace(/⌘/g, 'Ctrl+').replace(/↩/g, 'Enter').replace(/⌫/g, 'Backspace')
+    .replace(/(Shift\+)(Ctrl\+)/, '$2$1').replace(/\+$/, '');
+}
+
 const exts = (accept: string) => accept.split(',').map(s => s.trim().replace(/^\./, '')).filter(Boolean);
 
 export const host = {

@@ -163,7 +163,7 @@ export async function prepareFootage(engine: Engine, start: number, end: number,
   }
   let i = 0;
   for (const r of todo) {
-    const name = r.path.split('/').pop() ?? r.path;
+    const name = r.path.split(/[\\/]/).pop() ?? r.path;
     progress(i, todo.length, name);
     const out = await m.makeProxy(r.path, r.a, r.b - r.a, f => progress(i + f, todo.length, name));
     if (out) m.proxies.set(r.path, [...(m.proxies.get(r.path) ?? []), { path: out, t0: r.a, t1: r.b }]);

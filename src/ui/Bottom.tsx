@@ -1,5 +1,6 @@
 // Bottom pane: clip timeline (video layers, audio, ruler, playhead) and the Shaper modulation editor.
 import { useEffect, useRef, useState } from 'react';
+import { keyHint } from './host';
 import type { Clip, ShaperData, ShaperPoint } from '../nerve/types';
 import { shapeAt } from '../nerve/shaper';
 import { uid } from '../nerve/project';
@@ -319,7 +320,7 @@ function Timeline({ lanes }: { lanes: number }) {
       c.font = '9.5px "Instrument Sans", -apple-system, sans-serif'; c.fillStyle = '#6a6a72'; c.textAlign = 'left'; c.fillText('LAYERS', 12, RULER / 2);
       if (!R.length || (!d.audio.length && !d.tracks.some(t => t.clips.length))) {
         c.font = '12px "Instrument Sans", "Instrument Sans", -apple-system, sans-serif'; c.fillStyle = '#55555d'; c.textAlign = 'center';
-        c.fillText('Drop video, images and music here, or press ⌘I to import', HEAD + (w - HEAD) / 2, RULER + Math.max(ROW * 1.5, (h - RULER) / 2));
+        c.fillText(`Drop video, images and music here, or press ${keyHint('⌘I')} to import`, HEAD + (w - HEAD) / 2, RULER + Math.max(ROW * 1.5, (h - RULER) / 2));
         c.textAlign = 'left';
       }
 

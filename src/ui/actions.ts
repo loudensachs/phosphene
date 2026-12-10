@@ -107,7 +107,7 @@ function mediaRefs(doc: Doc): { get(): string; set(p: string): void }[] {
 /** When media has moved, ask once where one file went and find the rest beside it. */
 async function relinkMissing(doc: Doc) {
   if (!host.native) return;
-  const refs = mediaRefs(doc).filter(r => r.get().startsWith('/'));
+  const refs = mediaRefs(doc).filter(r => /^(\/|[A-Za-z]:[\\/]|\\\\)/.test(r.get()));
   const missing: string[] = [];
   for (const p of new Set(refs.map(r => r.get()))) if (!(await host.exists(p))) missing.push(p);
   if (!missing.length) return;
@@ -116,9 +116,10 @@ async function relinkMissing(doc: Doc) {
   if (pick !== 0) { ui.set({ status: `${missing.length} media file${missing.length > 1 ? 's' : ''} missing` }); return; }
   const found = await host.locateFile();
   if (!found) return;
-  const dir = found.slice(0, found.lastIndexOf('/'));
+  const cut = Math.max(found.lastIndexOf('/'), found.lastIndexOf('\\'));
+  const dir = found.slice(0, cut), sep = found[cut] || '/';
   const map = new Map<string, string>([[missing[0], found]]);
-  for (const m of missing.slice(1)) { const cand = `${dir}/${base(m)}`; if (await host.exists(cand)) map.set(m, cand); }
+  for (const m of missing.slice(1)) { const cand = `${dir}${sep}${base(m)}`; if (await host.exists(cand)) map.set(m, cand); }
   for (const r of refs) { const to = map.get(r.get()); if (to) r.set(to); }
   ui.set({ status: `Relinked ${map.size} of ${missing.length} missing file${missing.length > 1 ? 's' : ''}` });
   return map.size > 0;

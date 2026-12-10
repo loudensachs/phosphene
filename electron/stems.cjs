@@ -25,15 +25,14 @@ const MODEL = 'htdemucs';
 const STEMS = ['drums', 'bass', 'vocals', 'other'];
 const PACKAGES = ['demucs>=4.1,<5', 'numpy'];
 const SETUP_VERSION = 1; // bump to force a reinstall of the environment
-const APP_DIR = process.platform === 'darwin'
-  ? path.join(os.homedir(), 'Library', 'Application Support', 'Phosphene')
-  : path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'Phosphene');
+const plat = require('./platform.cjs');
+const APP_DIR = plat.APP_DIR;
 const ENV_DIR = path.join(APP_DIR, 'stems-env');
 const HF_DIR = path.join(ENV_DIR, 'hf');
 const READY_FILE = path.join(ENV_DIR, 'phosphene-ready.json');
 const CACHE_DIR = path.join(APP_DIR, 'stems-cache');
 const VENV_PY = process.platform === 'win32' ? path.join(ENV_DIR, 'Scripts', 'python.exe') : path.join(ENV_DIR, 'bin', 'python');
-const EXTRA_PATH = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
+const EXTRA_PATH = plat.searchDirs();
 
 // Runs a module (or a code string when the module is "-") after starting a thread that exits if our process dies.
 const PY_WRAPPER = [
@@ -135,6 +134,7 @@ function explain(text, what) {
 
 // ---------- discovery ----------
 async function findPython() {
+  if (plat.WIN) return findPythonWin();
   const cands = [
     '/opt/homebrew/bin/python3', '/usr/local/bin/python3',
     '/Library/Frameworks/Python.framework/Versions/Current/bin/python3',
@@ -163,14 +163,33 @@ async function findPython() {
   return supported[0] || ok.sort((a, b) => a.minor - b.minor)[0];
 }
 
-function findFfmpeg() {
-  for (const p of ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg']) if (fs.existsSync(p)) return p;
-  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
-    const p = dir && path.join(dir, 'ffmpeg');
-    if (p && fs.existsSync(p)) return p;
+// Windows: python.org installs (per-user and all-users), the py launcher's list, then python.exe on PATH.
+async function findPythonWin() {
+  const cands = [];
+  const roots = [path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Python'), process.env.ProgramFiles || 'C:\\Program Files'];
+  for (const minor of [13, 12, 11, 10, 14]) for (const r of roots) cands.push(path.join(r, `Python3${minor}`, 'python.exe'));
+  const py = plat.which('py');
+  if (py) {
+    const r = await run(py, ['-0p']);
+    for (const m of r.out.matchAll(/([A-Za-z]:\\[^\r\n]*?python\.exe)/gi)) cands.push(m[1].trim());
   }
-  return null;
+  for (const dir of plat.searchDirs()) if (!/WindowsApps/i.test(dir)) cands.push(path.join(dir, 'python.exe'));
+  const seen = new Set();
+  const found = [];
+  for (const c of cands) {
+    if (seen.has(c.toLowerCase()) || !fs.existsSync(c)) continue;
+    seen.add(c.toLowerCase());
+    const r = await run(c, ['-I', '-c', 'import sys, venv, ensurepip; print("%d %d" % sys.version_info[:2])']);
+    const m = r.code === 0 && /^(\d+) (\d+)/.exec(r.out.trim());
+    if (m) found.push({ path: c, major: +m[1], minor: +m[2] });
+  }
+  const ok = found.filter(p => p.major === 3 && p.minor >= 10);
+  if (!ok.length) return null;
+  const supported = ok.filter(p => p.minor <= 13).sort((a, b) => b.minor - a.minor);
+  return supported[0] || ok.sort((a, b) => a.minor - b.minor)[0];
 }
+
+const findFfmpeg = plat.ffmpegPath;
 
 function freeBytes(dir) {
   try { const s = fs.statfsSync(dir); return s.bavail * s.bsize; } catch { return Infinity; }
@@ -220,7 +239,7 @@ async function doSetup(report) {
   }
   if (!venvOk) {
     const py = await findPython();
-    if (!py) fail('Stem separation needs Python 3.10 or newer, which was not found on this Mac. Install it from python.org (or with Homebrew), then try again.');
+    if (!py) fail('Stem separation needs Python 3.10 or newer, which was not found on this ' + plat.MACHINE + '. Install it from python.org' + (plat.MAC ? ' (or with Homebrew)' : '') + ', then try again.');
     await fsp.rm(ENV_DIR, { recursive: true, force: true });
     report('Setting up separator', 0.01, true);
     const r = await run(py.path, ['-I', '-m', 'venv', ENV_DIR]);
@@ -245,7 +264,7 @@ async function doSetup(report) {
       else if (/^Successfully installed/.test(l)) report('Setting up separator', 1);
     },
   });
-  if (pip.code !== 0) fail(explain(pip.tail) || "Couldn't install the separation tools. Try again; if it keeps failing, delete the folder \"stems-env\" in ~/Library/Application Support/Phosphene.");
+  if (pip.code !== 0) fail(explain(pip.tail) || "Couldn't install the separation tools. Try again; if it keeps failing, delete the folder \"stems-env\" in " + APP_DIR + ".");
   report('Setting up separator', 1, true);
 
   // Model weights (and verify that everything imports).
@@ -254,7 +273,7 @@ async function doSetup(report) {
     env: baseEnv(),
     onLine: l => { const m = /(\d{1,3})%\|/.exec(l); if (m) report('Downloading model', +m[1] / 100); },
   });
-  if (pre.code !== 0) fail(explain(pre.tail, 'model') || "Couldn't load the separation model. Try again; if it keeps failing, delete the folder \"stems-env\" in ~/Library/Application Support/Phosphene.");
+  if (pre.code !== 0) fail(explain(pre.tail, 'model') || "Couldn't load the separation model. Try again; if it keeps failing, delete the folder \"stems-env\" in " + APP_DIR + ".");
   report('Downloading model', 1, true);
   const ready = { version: SETUP_VERSION, model: MODEL, mps: /PHOSPHENE_MPS=1/.test(pre.out), at: new Date().toISOString() };
   await fsp.writeFile(READY_FILE, JSON.stringify(ready, null, 2));
@@ -293,7 +312,7 @@ async function prepareInput(src, workDir, report) {
   const out = path.join(workDir, 'input.wav');
   if (!ffmpeg) {
     if (/\.wav$/i.test(src)) return { wav: src, duration: null };
-    fail('ffmpeg was not found, so this file could not be converted. Install it (brew install ffmpeg) or use a WAV file.');
+    fail('ffmpeg was not found, so this file could not be converted. Install it (' + plat.FFMPEG_HINT + ') or use a WAV file.');
   }
   let duration = null;
   const r = await run(ffmpeg, ['-nostdin', '-hide_banner', '-y', '-i', src, '-map', '0:a:0', '-vn', '-sn', '-dn',

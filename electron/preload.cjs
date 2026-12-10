@@ -1,7 +1,7 @@
 // Preload: file access and the ffmpeg pipe live here so frames go straight from the renderer process to the encoder.
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 const fs = require('node:fs');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const dgram = require('node:dgram');
 const path = require('node:path');
 const os = require('node:os');
@@ -30,13 +30,9 @@ function oscParse(buf, out) {
 let oscSock = null;
 const stems = require('./stems.cjs');
 const stock = require('./stock.cjs');
+const plat = require('./platform.cjs');
 
-function findFfmpeg() {
-  for (const p of ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg']) if (fs.existsSync(p)) return p;
-  const r = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['ffmpeg']);
-  const p = r.status === 0 ? r.stdout.toString().split('\n')[0].trim() : '';
-  return p || null;
-}
+const findFfmpeg = plat.ffmpegPath;
 
 const jobs = new Map();
 let seq = 0;
@@ -56,10 +52,20 @@ function codecArgs(o) {
 let aiProc = null;
 function findClaude() {
   const home = os.homedir();
+  if (plat.WIN) {
+    // native installer, then an npm global install (whose claude.cmd wraps a bundled claude.exe; .cmd files need a shell, the .exe does not)
+    for (const p of [path.join(home, '.local', 'bin', 'claude.exe'), path.join(home, '.claude', 'local', 'claude.exe')]) if (fs.existsSync(p)) return p;
+    const exe = plat.which('claude');
+    if (exe) return exe;
+    const cmd = plat.which('claude', { exts: ['.cmd'] });
+    if (cmd) {
+      const dir = path.dirname(cmd);
+      for (const p of [path.join(dir, 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe'), path.join(dir, '..', 'node_modules', '@anthropic-ai', 'claude-code', 'bin', 'claude.exe')]) if (fs.existsSync(p)) return p;
+    }
+    return null;
+  }
   for (const p of [path.join(home, '.local/bin/claude'), path.join(home, '.claude/local/claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude']) if (fs.existsSync(p)) return p;
-  const r = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['claude']);
-  const p = r.status === 0 ? r.stdout.toString().split('\n')[0].trim() : '';
-  return p || null;
+  return plat.which('claude');
 }
 function aiRun(o) {
   const bin = findClaude();
@@ -69,7 +75,7 @@ function aiRun(o) {
     const args = ['-p', '--model', o.model, '--output-format', 'json', '--no-session-persistence', '--tools', '', '--system-prompt', o.system, '--json-schema', JSON.stringify(o.schema)];
     if (o.effort) args.push('--effort', o.effort);
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'phosphene-ai-'));
-    const env = { ...process.env, PATH: `${path.dirname(bin)}:/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ''}` };
+    const env = { ...process.env, PATH: [path.dirname(bin), ...plat.searchDirs()].join(path.delimiter) };
     let out = '', err = '';
     const proc = spawn(bin, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     aiProc = proc;
@@ -129,7 +135,7 @@ function footageFrames(file, dur) {
       const H = Math.round(Buffer.concat(pc).length / W);
       if (!H) { res({ error: 'could not read the footage' }); return; }
       const fps = dur > 120 ? 1 : 2;
-      const proc = spawn(bin, ['-v', 'error', '-hwaccel', 'videotoolbox', '-i', file, '-an', '-vf', `fps=${fps},scale=${W}:${H}:flags=area,format=rgba`, '-f', 'rawvideo', '-'], { stdio: ['ignore', 'pipe', 'ignore'] });
+      const proc = spawn(bin, ['-v', 'error', ...plat.HWACCEL, '-i', file, '-an', '-vf', `fps=${fps},scale=${W}:${H}:flags=area,format=rgba`, '-f', 'rawvideo', '-'], { stdio: ['ignore', 'pipe', 'ignore'] });
       proc.stdout.on('data', d => chunks.push(d));
       proc.on('error', e => res({ error: String(e) }));
       proc.on('close', () => { const buf = Buffer.concat(chunks); res({ rate: fps, w: W, h: H, n: Math.floor(buf.length / (W * H * 4)), data: new Uint8Array(buf.buffer, buf.byteOffset, buf.length) }); });
@@ -143,7 +149,7 @@ function footageScenes(file) {
   if (!bin) return Promise.resolve({ error: 'ffmpeg not found' });
   return new Promise(res => {
     let err = '';
-    const proc = spawn(bin, ['-hide_banner', '-hwaccel', 'videotoolbox', '-i', file, '-an', '-vf', "fps=10,scale=160:-2,select='gt(scene\\,0.3)',showinfo", '-f', 'null', '-'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    const proc = spawn(bin, ['-hide_banner', ...plat.HWACCEL, '-i', file, '-an', '-vf', "fps=10,scale=160:-2,select='gt(scene\\,0.3)',showinfo", '-f', 'null', '-'], { stdio: ['ignore', 'ignore', 'pipe'] });
     proc.stderr.on('data', d => { err += d; if (err.length > 4e6) err = err.slice(-2e6); });
     proc.on('error', e => res({ error: String(e) }));
     proc.on('close', () => {
@@ -219,7 +225,7 @@ contextBridge.exposeInMainWorld('phosphene', {
   },
   async ffmpegStart(o) {
     const bin = findFfmpeg();
-    if (!bin) return { error: 'ffmpeg was not found. Install it (brew install ffmpeg) and try again.' };
+    if (!bin) return { error: 'ffmpeg was not found. Install it (' + plat.FFMPEG_HINT + ') and try again.' };
     const c = codecArgs(o);
     const args = ['-y', '-hide_banner', '-loglevel', 'error', '-f', 'rawvideo', '-pix_fmt', o.pixfmt, '-s', `${o.width}x${o.height}`, '-r', String(o.fps), '-i', 'pipe:0'];
     if (o.audioPath) args.push('-i', o.audioPath);
