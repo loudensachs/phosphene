@@ -36,7 +36,9 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
   const handle = useRef<RenderHandle | null>(null);
   const f = FORMATS[fmt];
   const scales = [0.5, 1, 2];
-  const W = Math.round((s.width * scales[scale]) / 2) * 2, H = Math.round((s.height * scales[scale]) / 2) * 2;
+  const scaled = (size: number) => Math.max(2, Math.round(size * scales[scale] / 2) * 2);
+  const renderWidth = scaled(s.width), renderHeight = scaled(s.height);
+  const W = scaled(s.stretchOutput?.width ?? s.width), H = scaled(s.stretchOutput?.height ?? s.height);
   const MB = [1, 4, 8, 16][mb];
   // export frame rate: the project's, or a lower one (fewer frames to render)
   const RATES = [s.fps, ...[30, 24].filter(r => r < s.fps)];
@@ -54,7 +56,12 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
   // render time: learned from the last render of this kind (ms per megapixel-frame), else a rough guess from the preview's
   // cook time scaled to the export size, plus the model's time per frame when Exact waits for it
   const mode = vision && visionNodes ? 'live' : 'exact';
-  const work = (W * H / 1e6) * MB * (ss ? 4 : 1);
+  const work = (renderWidth * renderHeight / 1e6) * MB * (ss ? 4 : 1);
+  const limits = engine.gpu?.device.limits;
+  const maxSide = limits?.maxTextureDimension2D ?? 8192;
+  const readbackBytes = Math.ceil(W * (f.deep ? 8 : 4) / 256) * 256 * H;
+  const tooLarge = Math.max(W, H, renderWidth * (ss ? 2 : 1), renderHeight * (ss ? 2 : 1)) > maxSide
+    || readbackBytes > (limits?.maxBufferSize ?? 256 * 1024 * 1024);
   const learned = (() => { try { return JSON.parse(localStorage.getItem('phos.renderRate') ?? '{}')[mode] as number | undefined; } catch { return undefined; } })();
   const [pw, ph] = engine.resolution();
   const guess = Math.max(6, engine.cookMs) / Math.max(0.05, (pw * ph) / 1e6) + (mode === 'exact' ? (ml.models.depth.ms || 45) * visionNodes / Math.max(0.5, work) : 0) + 4;
@@ -62,6 +69,7 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
   const dur = (x: number) => (x < 90 ? `${Math.max(1, Math.round(x))} s` : x < 5400 ? `${Math.round(x / 60)} min` : `${(x / 3600).toFixed(1)} h`);
 
   const go = async () => {
+    if (tooLarge) return;
     setMsg(null);
     if (!host.native) { setMsg({ ok: false, text: 'Export needs the desktop app: ffmpeg cannot be reached from a browser tab.' }); return; }
     const path = await host.saveDialog(`${project.doc.name}.${f.ext}`, f.ext);
@@ -78,7 +86,7 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
       if ('error' in enc) { setMsg({ ok: false, text: enc.error }); return; }
       const t0 = performance.now();
       setState({ frame: 0, total: frames, t0 });
-      const h = render(engine, { width: W, height: H, fps, start, end, supersample: ss ? 2 : 1, mbSamples: MB, shutter, deep: f.deep, vision: mode },
+      const h = render(engine, { width: W, height: H, renderSize: [renderWidth, renderHeight], fps, start, end, supersample: ss ? 2 : 1, mbSamples: MB, shutter, deep: f.deep, vision: mode },
         fr => enc.write(fr), (frame, total) => { setState(st => st && { ...st, frame, total }); if (frame % 15 === 0) setWritten(host.fileSize(path)); });
       handle.current = h;
       let res;
@@ -113,11 +121,12 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
           {row('Format', <select className="sel" style={{ flex: 1 }} value={fmt} onChange={e => setFmt(+e.target.value)}>{FORMATS.map((x, i) => <option key={x.k} value={i}>{x.label}</option>)}</select>)}
           <div className="dim" style={{ padding: '0 14px 6px 138px', fontSize: 10.5 }}>{f.note}</div>
           {row('Size', <Seg options={['Half', 'Project', 'Double']} value={scale} onChange={setScale} />)}
+          {s.stretchOutput && row('Stretch', <span className="mono">{renderWidth} × {renderHeight} → {W} × {H}</span>)}
           {RATES.length > 1 && row('Frame rate', <Seg options={RATES.map((r, i) => i ? `${r} fps` : `${r} fps (project)`)} value={Math.min(rateSel, RATES.length - 1)} onChange={setRateSel} />, 'Rendering at a lower frame rate renders fewer frames: 30 fps from a 60 fps project takes about half as long. Animation, cuts and audio stay in time.')}
           {row('Range', <Seg options={region ? ['Whole project', 'From playhead', 'Region'] : ['Whole project', 'From playhead']} value={Math.min(range, region ? 2 : 1)} onChange={setRange} />, 'Right-drag across the timeline to mark a region; a plain right-click clears it.')}
           <div className="dim mono" style={{ padding: '0 14px 6px 138px', fontSize: 10.5 }}>{tc(start)} to {tc(end)} · {secs.toFixed(1)} s{!region ? ' · right-drag on the timeline to mark a region' : ''}</div>
           {f.k.startsWith('h26') && row('Quality', <Num value={crf} min={0} max={40} step={1} int axis="CRF" onChange={setCrf} />, 'Constant rate factor: lower is higher quality and larger files. 14–18 is visually lossless for most material.')}
-          {row('Supersampling', <Seg options={['Off', '2×']} value={ss} onChange={setSs} />, 'Render every operator at twice the output size and filter down. Cleans edges and fine detail at about four times the render cost.')}
+          {row('Supersampling', <Seg options={['Off', '2×']} value={ss} onChange={setSs} />, 'Render every operator at twice the render size and filter down. Cleans edges and fine detail at about four times the render cost.')}
           {row('Motion blur', <Seg options={['Off', '4', '8', '16']} value={mb} onChange={setMb} />, 'Averages this many sub-frame renders per output frame for true temporal blur.')}
           {MB > 1 && row('Shutter', <Num value={shutter} min={0.05} max={1} step={0.01} onChange={setShutter} />, 'Fraction of each frame the shutter stays open. 0.5 is the film-standard 180°.')}
           {row('Audio', <><Toggle on={audio} onChange={setAudio} /><span className="dim">{project.doc.audio.length ? `Mix ${project.doc.audio.filter(a => !a.mute).length} track(s)` : 'No audio in project'}</span></>)}
@@ -131,11 +140,12 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
             <span>frame {state.frame} / {state.total}{written > 2e5 && state.frame > 30 ? ` · ${size(written)} so far, about ${size((written / state.frame) * state.total)} when done` : ''}</span><span>{(state.frame / Math.max(0.1, el)).toFixed(1)} fps · {eta ? `${Math.ceil(eta)} s left` : 'estimating'}</span>
           </div>
         </div>}
+        {tooLarge && <div role="status" style={{ padding: '4px 14px 10px', color: 'var(--err)' }}>The selected dimensions exceed this GPU’s export limits. Reduce the size or turn off supersampling.</div>}
         {msg && <div style={{ padding: '4px 14px 10px', color: msg.ok ? 'var(--ok)' : 'var(--err)', whiteSpace: 'pre-wrap', fontSize: 11.5, userSelect: 'text' }}>{msg.text}
           {msg.path && <button className="btn sm ghost" style={{ marginLeft: 8 }} onClick={() => host.reveal(msg.path!)}>Show in Finder</button>}</div>}
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, padding: '10px 12px', borderTop: '1px solid var(--line)', background: 'var(--bg0)' }}>
           {busy ? <button className="btn" onClick={() => handle.current?.cancel()}>Cancel render</button>
-            : <><button className="btn ghost" onClick={onClose}>Close</button><button className="tool primary" onClick={go}><Icon n="export" />Render</button></>}
+            : <><button className="btn ghost" onClick={onClose}>Close</button><button className="tool primary" disabled={tooLarge} onClick={go}><Icon n="export" />Render</button></>}
         </div>
       </div>
     </div>, document.body);

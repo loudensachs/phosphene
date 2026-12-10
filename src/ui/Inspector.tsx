@@ -13,6 +13,7 @@ import { compileCached } from '../nerve/expr';
 import { engine, project, ui, useDoc, useTick, useUI, fmt, CAT_COLOR } from './state';
 import { ColorField, CtxMenu, Dial, Num, Seg, Toggle, type CtxItem } from './Fields';
 import { Icon } from './Icon';
+import { AudioFxPanel } from './AudioFx';
 
 const TAB = <div className="pane-tabs"><button className="ptab on"><Icon n="sliders" />Parameters</button></div>;
 
@@ -22,6 +23,8 @@ export function Inspector() {
   useTick(120);
   const node = sel.length === 1 ? doc.nodes.find(n => n.id === sel[0]) : undefined;
   if (sel.length === 1 && isGroupId(sel[0])) return <div className="pane" style={{ flex: 1 }}>{TAB}<GroupPanel key={sel[0]} vid={sel[0]} /></div>;
+  const audioFx = useUI(s => s.audioFx);
+  if (sel.length === 0 && audioFx && doc.audio.some(a => a.id === audioFx)) return <div className="pane" style={{ flex: 1 }}>{TAB}<AudioFxPanel key={audioFx} id={audioFx} /></div>;
   const clip = sel.length === 0 ? selectedClip() : null;
   if (!node && clip) return <div className="pane" style={{ flex: 1 }}>{TAB}<ClipPanel key={clip.id} id={clip.id} /></div>;
   if (!node) {

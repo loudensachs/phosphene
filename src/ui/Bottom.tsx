@@ -116,11 +116,11 @@ function clipMenu(id: string): CtxItem[] {
   CLIP_BLENDS.forEach((n, i) => items.push({ label: n, hint: (cl.blend ?? 0) === i ? '●' : '', run: () => set(c => { c.blend = i; }, `blend ${n}`) }));
   items.push({ sep: true, label: '' }, { label: 'TRANSITION IN', disabled: true });
   TRANSITIONS.forEach((n, i) => items.push({ label: n, hint: (cl.trans ?? 0) === i ? '●' : '', run: () => set(c => { c.trans = i; }, `transition ${n}`) }));
-  if ((cl.trans ?? 0) >= 1 && (cl.trans ?? 0) <= 4) for (const [n, v] of [['Short mosh', 0.25], ['Medium mosh', 0.4], ['Long mosh', 0.7]] as [string, number][]) items.push({ label: n, hint: Math.abs((cl.transLen ?? 0.4) - v) < 0.01 ? '●' : '', run: () => set(c => { c.transLen = v; }, n.toLowerCase()) });
+  if (((cl.trans ?? 0) >= 1 && (cl.trans ?? 0) <= 4) || (cl.trans ?? 0) >= 6) for (const [n, v] of ((cl.trans ?? 0) <= 4 ? [['Short mosh', 0.25], ['Medium mosh', 0.4], ['Long mosh', 0.7]] : [['Short', 0.35], ['Medium', 0.6], ['Long', 1]]) as [string, number][]) items.push({ label: n, hint: Math.abs((cl.transLen ?? 0.4) - v) < 0.01 ? '●' : '', run: () => set(c => { c.transLen = v; }, n.toLowerCase()) });
   return items;
 }
 const effectTag = (cl: Clip) => [cl.fx ? (CUSTOM_SLOTS.includes(cl.fx) ? slotEffect(project.doc, cl.fx) ?? CLIP_EFFECTS[cl.fx] : CLIP_EFFECTS[cl.fx]) : '', cl.blend ? CLIP_BLENDS[cl.blend] : ''].filter(Boolean).join(' · ');
-const TRANS_COLOR = ['', '#e6b450', '#59c2c0', '#b58bd6', '#e5604f', '#f2f2f2'];
+const TRANS_COLOR = ['', '#e6b450', '#59c2c0', '#b58bd6', '#e5604f', '#f2f2f2', '#7bd88f', '#5ab0ff', '#ffffff', '#ff9cd6', '#c792ea', '#3a3a40', '#59c2c0', '#f2b84b', '#e5604f', '#9bd1ff'];
 
 function Timeline({ lanes }: { lanes: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -301,14 +301,17 @@ function Timeline({ lanes }: { lanes: number }) {
         const mute = r.k === 'v' ? d.tracks[r.i].mute : r.k === 'a' ? d.audio[r.i].mute : d.midi[r.i].mute;
         c.fillStyle = r.k === 'v' ? '#5a9bd8' : r.k === 'a' ? '#6cc08b' : '#b58bd6'; c.fillRect(0, y, 3, ROW - 1);
         c.font = '600 11px "Instrument Sans", "Instrument Sans", -apple-system, sans-serif'; c.fillStyle = mute ? '#6a6a72' : '#e4e4e8'; c.textAlign = 'left';
-        c.save(); c.beginPath(); c.rect(0, y, HEAD - 58, ROW); c.clip(); c.fillText(name, 12, y + 15); c.restore();
+        c.save(); c.beginPath(); c.rect(0, y, HEAD - (r.k === 'a' ? 82 : 58), ROW); c.clip(); c.fillText(name, 12, y + 15); c.restore();
         c.font = '9.5px "Instrument Sans", -apple-system, sans-serif'; c.fillStyle = '#6a6a72';
+        c.save(); c.beginPath(); c.rect(0, y, HEAD - (r.k === 'a' ? 82 : 58), ROW); c.clip();
         c.fillText(r.k === 'v' ? `Video layer · ${d.tracks[r.i].clips.length} clip${d.tracks[r.i].clips.length === 1 ? '' : 's'}` : r.k === 'a' ? `Audio · gain ${d.audio[r.i].gain.toFixed(2)}` : `MIDI · ${(engine.midiData.get(d.midi[r.i].id)?.notes.length ?? 0) / 4} notes`, 12, y + 29);
+        c.restore();
         const btn = (bx: number, label: string, on: boolean, col: string) => {
           c.beginPath(); c.roundRect(bx, y + 11, 20, 18, 3); c.fillStyle = on ? col : '#26262a'; c.fill();
           c.strokeStyle = 'rgba(0,0,0,0.7)'; c.lineWidth = 1; c.stroke();
           c.font = '600 9.5px "Instrument Sans", -apple-system, sans-serif'; c.fillStyle = on ? '#111' : '#9a9aa3'; c.textAlign = 'center'; c.fillText(label, bx + 10, y + 20.5); c.textAlign = 'left';
         };
+        if (r.k === 'a') { const afx = d.audio[r.i].fx; btn(HEAD - 76, 'FX', !!afx && afx.on !== false, '#6cc08b'); }
         btn(HEAD - 52, 'M', !!mute, '#e6b450');
         btn(HEAD - 28, '×', false, '#e5604f');
       });
@@ -372,6 +375,7 @@ function Timeline({ lanes }: { lanes: number }) {
       if (x < HEAD) {
         const n = Math.floor((y - RULER) / ROW), r = R[n];
         if (!r || y < RULER) return;
+        if (r.k === 'a' && x > HEAD - 78 && x < HEAD - 54) { tv.sel = null; tlEmit(); ui.set({ sel: [], audioFx: project.doc.audio[r.i].id }); return; }
         if (x > HEAD - 54 && x < HEAD - 30) {
           if (r.k === 'v') project.tx(d => { d.tracks[r.i].mute = !d.tracks[r.i].mute; });
           else if (r.k === 'm') project.tx(d => { d.midi[r.i].mute = !d.midi[r.i].mute; });
@@ -388,7 +392,7 @@ function Timeline({ lanes }: { lanes: number }) {
       if (y < RULER) { drag = { k: 'scrub' }; seek(e); return; }
       const h = hitClip(x, y);
       if (h?.cl) {
-        tv.sel = h.cl.id; tlEmit(); project.commit(); if (ui.get().sel.length) ui.set({ sel: [] });
+        tv.sel = h.cl.id; tlEmit(); project.commit(); if (ui.get().sel.length || ui.get().audioFx) ui.set({ sel: [], audioFx: null });
         if (h.edge === 'L') drag = { k: 'trimL', id: h.cl.id, orig: { ...h.cl } };
         else if (h.edge === 'R') drag = { k: 'trimR', id: h.cl.id, orig: { ...h.cl } };
         else drag = { k: 'move', id: h.cl.id, dx: T(x) - h.cl.start, ti: (h.r as { i: number }).i, moved: false };

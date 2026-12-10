@@ -4,11 +4,35 @@ import { detectStill, type TrackBox } from '../nerve/ml';
 import { project, ui } from './state';
 import { host } from './host';
 import { footagePool } from './autoedit';
+import type { Doc } from '../nerve/types';
 
 let running: Promise<void> | null = null;
 /** 0..1 while Auto-frame works, with the clip it is on; null when idle. */
 let progress: { f: number; clip: string } | null = null;
 export const autoFrameProgress = () => progress;
+
+export function autoFrameEnabled(doc: Doc): boolean {
+  return doc.autoFrameEnabled ?? Object.keys(doc.focus ?? {}).length > 0;
+}
+
+export function toggleAutoFrame(redo = false) {
+  const doc = project.doc;
+  if (!redo && (autoFrameEnabled(doc) || (running && doc.autoFrameEnabled !== false))) {
+    project.tx(d => { d.autoFrameEnabled = false; });
+    ui.set({ status: 'Auto-frame off. Subject paths saved for next time.' });
+    return;
+  }
+  if (!footagePool(doc).length) {
+    ui.set({ status: 'Auto-frame needs video footage.' });
+    return;
+  }
+  project.tx(d => { d.autoFrameEnabled = true; });
+  if (!redo && !footagePool(doc).some(p => !doc.focus?.[p.path])) {
+    ui.set({ status: 'Auto-frame on.' });
+    return;
+  }
+  return autoFrame(redo);
+}
 
 /** Raw subject position per sample: the most prominent person, held steady across frames. */
 function targets(boxes: TrackBox[][]): ([number, number] | null)[] {
@@ -51,6 +75,8 @@ export function cameraPath(raw: ([number, number] | null)[], rate: number): numb
 
 /** Looks at every piece of footage not yet framed (or all of it with `redo`). */
 export function autoFrame(redo = false): Promise<void> {
+  const doc = project.doc;
+  if (doc.autoFrameEnabled === false) return Promise.resolve();
   if (running) return running;
   running = (async () => {
     const pool = footagePool(project.doc).filter(p => redo || !project.doc.focus?.[p.path]);
@@ -63,6 +89,7 @@ export function autoFrame(redo = false): Promise<void> {
       if (!redo) { try { const c = localStorage.getItem('phos.focus:' + p.path); if (c) { const v = JSON.parse(c); project.tx(d => { (d.focus ??= {})[p.path] = v; }); done++; continue; } } catch { /* storage unavailable */ } }
       ui.set({ status: `Auto-frame: finding the subject in ${p.name} (${done + 1} of ${pool.length})…` });
       const r = await host.footageFrames(p.path, p.dur) as { rate?: number; w?: number; h?: number; n?: number; data?: Uint8Array };
+      if (project.doc !== doc) return;
       if (!r.data || !r.w || !r.h || !r.n) { done++; continue; }
       const boxes: TrackBox[][] = [];
       const sz = r.w * r.h * 4;
@@ -70,6 +97,7 @@ export function autoFrame(redo = false): Promise<void> {
         const img = new ImageData(new Uint8ClampedArray(r.data.buffer, r.data.byteOffset + i * sz, sz).slice(), r.w, r.h);
         progress = { f: (done + (i + 1) / r.n) / pool.length, clip: p.name };
         try { boxes.push(await detectStill(img)); } catch (e) { ui.set({ status: `Auto-frame: the detector failed (${String((e as Error).message ?? e)})` }); return; }
+        if (project.doc !== doc) return;
         if (i % 8 === 7) await new Promise(res => setTimeout(res, 0));   // keep the editor responsive
       }
       const xy = cameraPath(targets(boxes), r.rate ?? 2);
@@ -78,7 +106,7 @@ export function autoFrame(redo = false): Promise<void> {
       done++;
     }
     project.commit();
-    ui.set({ status: `Auto-frame: framed ${done} clip${done === 1 ? '' : 's'}. Layers with Follow subject now keep the subject in frame.` });
+    if (doc.autoFrameEnabled !== false) ui.set({ status: `Auto-frame: framed ${done} clip${done === 1 ? '' : 's'}. Layers with Follow subject now keep the subject in frame.` });
   })().finally(() => { running = null; progress = null; });
   return running;
 }

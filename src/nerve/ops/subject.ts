@@ -1,6 +1,7 @@
 // Subject operators: pick part of the picture with any matte (depth, luma, a person matte, a drawn shape) and give
 // that part echoes, trails or live duplicates. Nothing here knows about depth; it only reads a mask.
 import type { OpDef } from '../types';
+import { cutoutEdge } from './cutout';
 
 // ------------------------------------------------------------------------------------------------
 // Range Matte: white where a map's value falls inside a band. With a depth map this isolates a slice of distance.
@@ -269,4 +270,4 @@ const subjectfx: OpDef = {
   },
 };
 
-export const ops: OpDef[] = [rangematte, echo, subjectfx];
+export const ops: OpDef[] = [rangematte, echo, subjectfx, cutoutEdge];

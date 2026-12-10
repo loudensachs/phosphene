@@ -447,8 +447,8 @@ input, textarea { user-select: text; }
 @keyframes pulse-ico { 50% { opacity: 0.35; } }
 /* auto-frame progress */
 .frame-ring { position: relative; display: grid; place-items: center; width: 22px; height: 22px; }
-.frame-ring svg { position: absolute; inset: -2px; width: 26px; height: 26px; transform: rotate(-90deg); pointer-events: none; }
-.frame-ring circle { fill: none; stroke-width: 1.6; }
+.frame-ring .frame-progress { position: absolute; inset: -2px; width: 26px; height: 26px; transform: rotate(-90deg); pointer-events: none; }
+.frame-ring .frame-progress circle { fill: none; stroke-width: 1.6; }
 .frame-ring .track { stroke: rgba(255,255,255,0.08); }
 .frame-ring .fill { stroke: var(--accent); stroke-linecap: round; transition: stroke-dashoffset 0.4s linear; }
 .tool.framing { padding: 0 8px 0 4px; gap: 5px; }
@@ -484,3 +484,44 @@ input, textarea { user-select: text; }
 .clip-handles { position: absolute; cursor: move; overflow: hidden; }
 .clip-handles svg { position: absolute; inset: 0; pointer-events: none; }
 .clip-handles-label { position: absolute; left: 6px; top: 6px; font: 10px var(--mono); color: #e6b450; background: rgba(10,10,12,0.7); padding: 2px 6px; border-radius: 3px; pointer-events: none; }
+
+.edit-mix select, .edit-mix input[type=text] {
+  background:#111114; color:inherit; border:1px solid var(--line2);
+  border-radius:4px; padding:4px 7px; flex:1; min-width:0; color-scheme:dark;
+}
+.edit-mix .row { min-height:34px; }
+.edit-mix input[type=range] { flex:1; min-width:50px; accent-color:var(--accent); }
+.edit-mix output { min-width:44px; text-align:right; font-variant-numeric:tabular-nums; }
+.edit-mix summary { padding:9px 14px; cursor:pointer; border-top:1px solid var(--line2); }
+.edit-mix summary:hover { background:var(--hi); }
+
+.resolution-dialog { margin: auto; padding: 0; width: min(360px, 94vw); color: inherit; }
+.resolution-dialog::backdrop { background: rgba(4,4,6,0.6); }
+.resolution-dialog h2 { margin: 0; padding: 0 14px; font-size: 12.5px; font-weight: 600; }
+.resolution-fields { display: grid; grid-template-columns: 1fr 84px auto 84px; align-items: center; gap: 9px; padding: 14px; }
+.resolution-fields input[type=number] { width: 100%; box-sizing: border-box; }
+.resolution-fields p, .resolution-stretch { grid-column: 1 / -1; margin: 0; }
+.resolution-stretch { display: flex; align-items: center; gap: 5px; }
+.resolution-actions { display: flex; justify-content: flex-end; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--line); }
+
+/* audio effects panel */
+.afx-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid #1c1c1f; }
+.afx-graph { padding: 8px 10px 4px; border-bottom: 1px solid #1c1c1f; }
+.afx-graph canvas { width: 100%; height: 170px; display: block; border-radius: 4px; box-shadow: 0 0 0 1px #000; cursor: crosshair; touch-action: none; }
+.afx-hint { font-size: 10px; color: var(--faint); padding: 5px 2px 2px; }
+.afx-head { display: flex; align-items: center; gap: 8px; }
+.afx-bands { display: grid; grid-template-columns: repeat(6, 1fr); gap: 4px; padding: 6px 10px; }
+.afx-band { border: 1px solid; border-radius: 4px; background: #141417; color: var(--text); font: 10px var(--mono); padding: 3px 0; display: flex; flex-direction: column; align-items: center; opacity: 0.65; }
+.afx-band span { color: var(--dim); font-size: 9px; }
+.afx-band.on { opacity: 1; background: #1d1d22; }
+.afx-meter { display: grid; grid-template-columns: 70px 1fr 54px; align-items: center; gap: 8px; padding: 6px 12px; font-size: 10.5px; color: var(--dim); }
+.afx-meter i { height: 6px; background: #0d0d0f; border-radius: 3px; overflow: hidden; box-shadow: 0 0 0 1px #000; }
+.afx-meter b { display: block; height: 100%; background: #e6b450; }
+.afx-meter em { font: 10px var(--mono); font-style: normal; text-align: right; }
+/* health banner: memory and audio problems, said out loud */
+.health-banner { position: fixed; top: 82px; left: 50%; transform: translateX(-50%); z-index: 70; display: flex; align-items: center; gap: 12px; max-width: min(820px, calc(100vw - 32px)); padding: 10px 12px 10px 14px; border-radius: 8px; background: #1d1b17; box-shadow: 0 0 0 1px #000, 0 12px 32px rgba(0,0,0,0.6); }
+.health-banner.bad { border-left: 3px solid var(--err); }
+.health-banner.warn { border-left: 3px solid var(--accent); }
+.health-banner > div:nth-child(2) { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; }
+.health-banner span { color: var(--dim); font-size: 11px; }
+.health-actions { display: flex; gap: 6px; flex: none; }

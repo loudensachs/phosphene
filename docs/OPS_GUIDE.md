@@ -88,3 +88,14 @@ The script is an async IIFE with `window.__phos = { engine, project, actions, ui
 write a log, and `actions.importItems([{ path }])` to bring in a clip. Test media: any mp4 made with
 `ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30 -t 5 -pix_fmt yuv420p out.mp4`. The screenshot is the whole window;
 read it to judge the picture. Always collect `engine.nodeErr` for your nodes and GPU errors into the log.
+
+## Alucard video study
+
+Search for these nodes under Composite. For each cut, connect the outgoing shot to A and the incoming shot to B. Keyframe progress from 0 to 1. The timings below are starting points.
+
+- **Popup Stack** (around 4–5 seconds). Feed the background to A and a title or another clip to B. Step count from 0 to 12 over a second. Expand the last window to fill the frame. Chain stacks for more independent pictures. For a single white picture frame, use count 1, scatter 0, crop 0 and titleBar 0.
+- **Mosaic Cut** (around 5–6 seconds). Feed the stack into A and a close-up into B. Try 26 cells, flash 1 and a six-frame ramp. For a longer negative hold, keyframe Invert separately.
+- **Torn Merge**. Edge tear starts at the selected frame edge and pulls the two shots along an irregular seam. Keyframe Progress linearly over 8–16 frames. Adjust Roughness for larger tears and Drag to stretch the footage near the seam. Use horizontal strips for broken bands or Highlights for a face emerging through another exposure. Reduce burn to zero for a clean seam. For persistent subject doubles, use Person Matte, Transform and Composite.
+- **Whip Cut**. Try a linear eight-frame ramp with the midpoint on a beat. Shutter staggers the cut across the frame. Bend, shake and fringe shape the swing. Increase overlap for ghosting. Reverse travel for the return swing.
+
+For the warm masonry shots, crush shadows in Levels, warm the highlights in Grade and finish with Film Halation and Film Grain. Use Mirror for symmetrical doubles, Panels for the paired portraits and Text over Shape for captions and editorial cards. For the closing negative, combine Invert with Grade. The typography, still inserts and shot timing need their own assets and keyframes.

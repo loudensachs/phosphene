@@ -1,3 +1,4 @@
+import { HealthBanner } from './Health';
 import { useEffect, useRef, useState } from 'react';
 import { engine, project, ui, useUI } from './state';
 import { StatusBar, TitleBar, Toolbar } from './TopBar';
@@ -74,6 +75,7 @@ export function App() {
       }}>
       <TitleBar onExport={() => setExporting(true)} />
       <Toolbar onExport={() => setExporting(true)} />
+      <HealthBanner />
       <div className="work">
         <div className="col" style={{ flex: 1 }}>
           <div className="pane" style={{ flex: 1 }}>

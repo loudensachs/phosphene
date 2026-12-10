@@ -4,11 +4,14 @@ import type { Engine } from './engine';
 import { Pass } from './gpu';
 import { exportSettle } from './hooks';
 import { ml } from './ml';
+import { buildChain } from './audiofx';
 
 export interface RenderOpts {
   width: number; height: number; fps: number;
   start: number; end: number;
-  /** Render at N× the output size and filter down. */
+  /** Dimensions used to cook the graph before stretching to the encoded size. */
+  renderSize?: [number, number];
+  /** Render at N× the render size and filter down. */
   supersample: 1 | 2;
   /** Sub-frame samples averaged per output frame (1 = off). */
   mbSamples: number;
@@ -37,7 +40,7 @@ const ENCODE: PassDecl = {
   return select(hi, lo, c <= vec3f(0.0031308));
 }
 fn op(uv: vec2f) -> vec4f {
-  // sampling at the output pixel centre with a linear filter is an exact box filter for 2x supersampling
+  // Normalized UVs stretch the composed frame to the encoder dimensions.
   let c = textureSampleLevel(src, smp, uv, 0.0);
   var rgb = enc(clamp(c.rgb, vec3f(0.0), vec3f(1.0)));
   if (u.dither > 0.0) {
@@ -59,7 +62,8 @@ export function render(engine: Engine, o: RenderOpts, sink: (frame: Uint8Array) 
     engine.pause();
     engine.exporting = true;
     engine.media.exact = true;
-    const W = o.width * o.supersample, H = o.height * o.supersample;
+    const [renderWidth, renderHeight] = o.renderSize ?? [o.width, o.height];
+    const W = renderWidth * o.supersample, H = renderHeight * o.supersample;
     engine.setRenderRes([W, H]);
     const fmt: GPUTextureFormat = o.deep ? 'rgba16uint' : 'rgba8unorm';
     const bpp = o.deep ? 8 : 4;
@@ -178,7 +182,9 @@ export async function mixdown(engine: Engine, start: number, end: number): Promi
     const t = engine.audio.tracks.get(a.id)!;
     const src = ctx.createBufferSource(); src.buffer = t.buffer;
     const g = ctx.createGain(); g.gain.value = a.gain;
-    src.connect(g).connect(ctx.destination);
+    // the same effect chain as playback, so the export sounds like what you heard
+    const chain = buildChain(ctx, a.fx, engine.project.doc.settings.bpm);
+    src.connect(g).connect(chain.input); chain.output.connect(ctx.destination);
     const local = start - a.start;
     if (local >= t.buffer.duration) continue;
     if (local >= 0) src.start(0, local); else src.start(-local);

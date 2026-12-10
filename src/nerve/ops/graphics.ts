@@ -23,6 +23,10 @@ const text: OpDef = {
     { k: 'color', name: 'color', label: 'Colour', def: [1, 1, 1, 1] },
     { k: 'float', name: 'opacity', def: 1, min: 0, max: 1 },
     { k: 'float', name: 'reveal', def: 1, min: 0, max: 1, help: 'Share of the letters shown, left to right.' },
+    { k: 'float', name: 'leading', label: 'Line spacing', def: 1.15, min: 0.6, max: 3, help: 'Type \\n in the text to start a new line.' },
+    { k: 'enum', name: 'box', options: ['None', 'Outline', 'Filled', 'Card'], def: 0, group: 'Box', help: 'Outline draws a frame round the words; Filled and Card put them on a block (Card adds a drop shadow).' },
+    { k: 'color', name: 'boxColor', label: 'Box colour', def: [1, 1, 1, 1], group: 'Box' },
+    { k: 'float', name: 'pad', label: 'Padding', def: 0.5, min: 0, max: 4, group: 'Box', help: 'Space round the words, in letter heights.' },
     { k: 'enum', name: 'blend', options: ['Over', 'Add', 'Difference'], def: 0, group: 'Composite' },
     { k: 'float', name: 'shadow', def: 0, min: 0, max: 1, group: 'Composite', help: 'Soft dark halo behind the letters for legibility.' },
   ],
@@ -39,7 +43,8 @@ const text: OpDef = {
     for (var i = 0; i < 8; i++) { let t = f32(i) * TAU / 8.0; s += textureSampleLevel(glyphs, smp, uv + vec2f(cos(t), sin(t)) * r, 0.0).a; }
     rgb *= 1.0 - sat(s / 8.0 * u.shadow * u.opacity);
   }
-  let ink = u.color.rgb;
+  // the layer carries its own colours (ink, and the box when there is one), straight alpha
+  let ink = textureSampleLevel(glyphs, smp, uv, 0.0).rgb;
   if (u.blend == 1) { rgb = rgb + ink * a; }
   else if (u.blend == 2) { rgb = mix(rgb, abs(ink - rgb), a); }
   else { rgb = mix(rgb, ink, a); }
@@ -54,7 +59,7 @@ const text: OpDef = {
     const font = `${style === 1 ? 'italic ' : ''}${style === 3 ? '900 ' : style === 2 ? '700 ' : '400 '}${px.toFixed(1)}px "${face}"`;
     const content = p.upper ? String(p.content ?? '').toUpperCase() : String(p.content ?? '');
     const shown = Array.from(content).slice(0, Math.round(Array.from(content).length * Math.min(1, Math.max(0, p.reveal)))).join('');
-    const key = [w, h, font, shown, p.tracking, p.pos[0], p.pos[1], p.align, p.stretch[0], p.stretch[1]].join('|');
+    const key = [w, h, font, shown, p.tracking, p.pos[0], p.pos[1], p.align, p.stretch[0], p.stretch[1], p.leading, p.box, p.boxColor, p.pad, p.color].join('|');
     const glyphs = c.tex('glyphs');
     if (st.key !== key || glyphs.fresh) {
       if (!document.fonts.check(font)) {
@@ -69,7 +74,22 @@ const text: OpDef = {
       (g2 as any).letterSpacing = `${(p.tracking * px).toFixed(2)}px`;
       g2.textAlign = (['left', 'center', 'right'] as const)[p.align] ?? 'center';
       g2.save(); g2.translate(p.pos[0] * w, p.pos[1] * h); g2.scale(p.stretch[0], p.stretch[1]);
-      g2.fillText(shown, 0, 0); g2.restore();
+      // several lines: "\n" typed in the field, or real line breaks
+      const lines = shown.split(/\\n|\n/), lh = px * (p.leading ?? 1.15), y0 = -((lines.length - 1) * lh) / 2;
+      if (p.box) {
+        const tw = Math.max(...lines.map(l => g2.measureText(l).width)), pad = (p.pad ?? 0.5) * px * 0.7;
+        const bx = (p.align === 0 ? 0 : p.align === 2 ? -tw : -tw / 2) - pad, by = y0 - px * 0.62 - pad, bw = tw + pad * 2, bh = (lines.length - 1) * lh + px * 1.24 + pad * 2;
+        const col = `rgba(${p.boxColor.slice(0, 3).map((v: number) => Math.round(v * 255)).join(',')},${p.boxColor[3] ?? 1})`;
+        if (p.box === 1) { g2.lineWidth = Math.max(1, px * 0.06); g2.strokeStyle = col; g2.strokeRect(bx, by, bw, bh); }
+        else {
+          if (p.box === 3) { g2.shadowColor = 'rgba(0,0,0,0.55)'; g2.shadowBlur = px * 0.8; g2.shadowOffsetY = px * 0.2; }
+          g2.fillStyle = col; g2.fillRect(bx, by, bw, bh); g2.shadowColor = 'transparent'; g2.shadowBlur = 0; g2.shadowOffsetY = 0;
+        }
+        if (p.box === 1) g2.strokeStyle = col;
+      }
+      g2.fillStyle = `rgba(${p.color.slice(0, 3).map((v: number) => Math.round(Math.min(1, v) * 255)).join(',')},1)`;
+      lines.forEach((l, i) => g2.fillText(l, 0, y0 + i * lh));
+      g2.restore();
       c.gpu.device.queue.copyExternalImageToTexture({ source: cv }, { texture: glyphs.tex }, [w, h]);
       st.key = document.fonts.check(font) ? key : undefined;
     }

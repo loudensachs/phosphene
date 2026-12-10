@@ -7,9 +7,10 @@ import { host } from './host';
 import { clearRecent, addAudio, analyzeSong, importMedia, loadExample, newProject, openOutput, openProject, openProjectPath, recentProjects, revertProject, saveProject, separateStems } from './actions';
 import { copySel, deleteSel, frameAll, pasteClip } from './Graph';
 import { autoDesign, STYLES, type Style } from './autodesign';
-import { autoFrame, autoFrameProgress } from './reframe';
+import { autoFrame, autoFrameEnabled, autoFrameProgress, toggleAutoFrame } from './reframe';
 import { footagePool } from './autoedit';
 import { AutoEditDialog } from './AutoEditDialog';
+import { ResolutionDialog } from './ResolutionDialog';
 
 const lastStyle: { v: Style } = { v: 'Psychedelic' };
 
@@ -141,6 +142,7 @@ export function Toolbar({ onExport }: { onExport(): void }) {
   const [outMenu, setOutMenu] = useState<{ x: number; y: number } | null>(null);
   const [adMenu, setAdMenu] = useState<{ x: number; y: number } | null>(null);
   const [autoEditOpen, setAutoEdit] = useState(false);
+  const [resolutionOpen, setResolutionOpen] = useState(false);
   useTick(50);
   const s = doc.settings;
   const beat = (engine.time * s.bpm) / 60;
@@ -185,23 +187,31 @@ export function Toolbar({ onExport }: { onExport(): void }) {
       <div style={{ flex: 1 }} />
       <div className="tsep" />
       <div className="tgroup" style={{ gap: 4 }}>
-        <select className="sel" value={resKey} title="Project resolution" onChange={e => {
+        <select className="sel" value={s.stretchOutput ? "stretch" : resKey} title="Project resolution" onChange={e => {
+          if (e.target.value === "advanced") { setResolutionOpen(true); return; }
           const [w, h] = e.target.value.split('x').map(Number);
-          project.tx(d => { d.settings.width = w; d.settings.height = h; });
+          project.tx(d => { d.settings.width = w; d.settings.height = h; delete d.settings.stretchOutput; });
           // going narrower than the footage: find the subjects so Fill can follow them
           if (w / h < 1.3 && footagePool(project.doc).some(p => !project.doc.focus?.[p.path])) void autoFrame();
         }}>
           {RES.map(([l, w, h]) => <option key={l} value={`${w}x${h}`}>{l}</option>)}
           {!RES.some(r => `${r[1]}x${r[2]}` === resKey) && <option value={resKey}>{s.width} × {s.height}</option>}
+          {s.stretchOutput && <option value="stretch" disabled>{s.width}×{s.height} → {s.stretchOutput.width}×{s.stretchOutput.height}</option>}
+          <option value="advanced">Advanced…</option>
         </select>
+        {resolutionOpen && <ResolutionDialog onClose={() => setResolutionOpen(false)} />}
         {(() => {
-          const pr = autoFrameProgress(), R = 11.5, C = 2 * Math.PI * R;
+          const pr = doc.autoFrameEnabled === false ? null : autoFrameProgress();
+          const active = !!pr || autoFrameEnabled(doc), R = 11.5, C = 2 * Math.PI * R;
+          const title = pr ? `Auto-frame: finding the subject in ${pr.clip}. Click to turn Auto-frame off.`
+            : active ? 'Auto-frame on. Click to turn it off. Shift-click to scan again.'
+            : 'Auto-frame off. Click to follow the subject in cropped footage.';
           return (
-            <button className={`tool${pr ? ' framing' : ' icon'}`} title={pr ? `Auto-frame: finding the subject in ${pr.clip}… Keep working; the crop starts following as each clip finishes.` : 'Auto-frame: find the subject in every clip so a vertical or square crop keeps them in frame.\nShift-click to look at every clip again.'}
-              onClick={e => void autoFrame(e.shiftKey)}>
+            <button className={`tool${pr ? ' framing' : ' icon'}${active ? ' on' : ''}`} title={title}
+              aria-label="Auto-frame" aria-pressed={active} onClick={e => void toggleAutoFrame(e.shiftKey)}>
               <span className="frame-ring">
                 <Icon n="target" />
-                {pr && <svg viewBox="0 0 26 26"><circle cx="13" cy="13" r={R} className="track" /><circle cx="13" cy="13" r={R} className="fill" strokeDasharray={C} strokeDashoffset={C * (1 - pr.f)} /></svg>}
+                {pr && <svg className="frame-progress" viewBox="0 0 26 26"><circle cx="13" cy="13" r={R} className="track" /><circle cx="13" cy="13" r={R} className="fill" strokeDasharray={C} strokeDashoffset={C * (1 - pr.f)} /></svg>}
               </span>
               {pr && <span className="mono frame-pct">{Math.round(pr.f * 100)}%</span>}
             </button>

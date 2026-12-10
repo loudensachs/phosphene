@@ -23,6 +23,8 @@ export interface UIState {
   menu: MenuState | null;
   /** Group open in the network editor, or null for the whole network. */
   groupView: string | null;
+  /** Audio track whose effects the Parameters panel shows. */
+  audioFx: string | null;
   bottomTab: 'timeline' | 'shapers' | 'stock' | 'bands';
   shaper: string | null;
   sizes: { right: number; bottom: number; viewer: number };
@@ -49,6 +51,7 @@ export const ui = createStore<UIState>({
   viewer: { exposure: 0, mode: 0, tonemap: false },
   menu: null,
   groupView: null,
+  audioFx: null,
   bottomTab: 'timeline',
   shaper: null,
   sizes: { right: 400, bottom: 250, viewer: 300 },

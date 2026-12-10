@@ -148,7 +148,7 @@ export class Engine {
     const d = this.project.doc;
     if (this.time >= d.settings.duration - 1e-3) this.seek(0);
     this.playing = true;
-    if (d.audio.length) this.audio.play(this.time, d.audio);
+    if (d.audio.length) this.audio.play(this.time, d.audio, d.settings.bpm);
   }
   pause() { this.playing = false; this.audio.stop(); if (this.recording) this.setRecording(false); }
   toggle() { this.playing ? this.pause() : this.play(); }
@@ -157,7 +157,7 @@ export class Engine {
     if (was) this.audio.stop();
     this.time = Math.max(0, t);
     if (t <= 0) this.pendingReset = true;
-    if (was && this.project.doc.audio.length) this.audio.play(this.time, this.project.doc.audio);
+    if (was && this.project.doc.audio.length) this.audio.play(this.time, this.project.doc.audio, this.project.doc.settings.bpm);
   }
   // ---------- MIDI clips, takes, sections ----------
   private placedMidi(): MidiPlaced[] {

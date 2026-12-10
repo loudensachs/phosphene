@@ -7,14 +7,14 @@ export const CLIP_EFFECTS = ['None', 'Twins', 'Echoes', 'Trail', 'Melt backgroun
 /** Effect ids of the custom slots: any operator can be made one with Use as Clip Effect. */
 export const CUSTOM_SLOTS = [8, 9, 10];
 export const CLIP_BLENDS = ['None', 'Spirit', 'Cut-out', 'Melt merge', 'Window', 'Double exposure'] as const;
-export const TRANSITIONS = ['Cut', 'Mosh carry', 'Mosh bloom', 'Mosh ghost', 'Mosh cross', 'Flash'] as const;
+export const TRANSITIONS = ['Cut', 'Mosh carry', 'Mosh bloom', 'Mosh ghost', 'Mosh cross', 'Flash', 'Block mosh', 'Flow mosh', 'Echo smear', 'Liquid warp', 'Drip sort', 'Burn', 'Fluid mosh', 'Luma bleed', 'Melt', 'Slice'] as const;
 export const CLIP_EFFECT_HELP: Record<string, string> = {
   Twins: 'Copies of the subject slide out on the kick.',
   Echoes: 'Delayed copies of the subject follow it.',
   Trail: 'A colour trail follows the subject.',
   'Melt background': 'The room datamoshes behind a clean subject.',
   'Sort background': 'The room is pixel-sorted into streaks behind the subject.',
-  Shadow: 'A torn-paper cut-out of the subject with a shadow.',
+  Shadow: 'Styles the edge of the subject. The Auto Edit preset can use delayed or torn footage here.',
   Duplicates: 'A fan of duplicates of the subject on the kick.',
   'Custom 1': 'Your own effect: right-click any operator in the network and choose Use as Clip Effect.',
   'Custom 2': 'Your own effect: right-click any operator in the network and choose Use as Clip Effect.',

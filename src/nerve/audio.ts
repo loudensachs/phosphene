@@ -31,10 +31,14 @@ function fft(re: Float32Array, im: Float32Array) {
 
 interface Loaded { buffer: AudioBuffer; mono: Float32Array; sr: number }
 
+import { buildChain, type FxChain } from './audiofx';
+
 export class AudioEngine {
   ctx: AudioContext | null = null;
   tracks = new Map<string, Loaded>();
   private sources: AudioBufferSourceNode[] = [];
+  /** Live effect chains of the tracks now playing, by track id. */
+  chains = new Map<string, FxChain>();
   private startedAt = 0; // ctx time at play
   private startOffset = 0; // transport time at play
   playing = false;
@@ -85,7 +89,7 @@ export class AudioEngine {
     return out;
   }
 
-  play(time: number, data: AudioTrackData[]) {
+  play(time: number, data: AudioTrackData[], bpm = 120) {
     this.stop();
     const ctx = this.ensure();
     if (ctx.state === 'suspended') void ctx.resume();
@@ -98,7 +102,10 @@ export class AudioEngine {
       src.buffer = t.buffer;
       const gain = ctx.createGain();
       gain.gain.value = td.gain;
-      src.connect(gain).connect(ctx.destination);
+      // every track runs through its effect chain, so effects can be switched on live
+      const chain = buildChain(ctx, td.fx, bpm);
+      src.connect(gain).connect(chain.input); chain.output.connect(ctx.destination);
+      this.chains.set(td.id, chain);
       const local = time - td.start;
       if (local >= t.buffer.duration) continue;
       if (local >= 0) src.start(this.startedAt, local);
@@ -107,8 +114,12 @@ export class AudioEngine {
     }
     this.playing = true;
   }
+  /** Apply changed effect settings to the sound that is playing. */
+  refreshFx(data: AudioTrackData[], bpm: number) { for (const td of data) this.chains.get(td.id)?.update(td.fx, bpm); }
   stop() {
     for (const s of this.sources) { try { s.stop(); } catch { /* not started */ } s.disconnect(); }
+    for (const c of this.chains.values()) { try { c.output.disconnect(); } catch { /* already */ } }
+    this.chains.clear();
     this.sources = [];
     this.playing = false;
   }

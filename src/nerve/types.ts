@@ -216,14 +216,14 @@ export interface Clip {
 }
 export interface Track { id: string; name: string; clips: Clip[]; mute?: boolean }
 
-export interface AudioTrackData { id: string; name: string; path: string; start: number; gain: number; mute?: boolean; /** The soundtrack of a video clip rather than the song. */ clip?: boolean }
+export interface AudioTrackData { id: string; name: string; path: string; start: number; gain: number; mute?: boolean; /** The soundtrack of a video clip rather than the song. */ clip?: boolean; /** Audio effects (EQ, filters, compressor, delay, reverb...), the same in playback and export. */ fx?: Partial<import('./audiofx').AudioFx> }
 
 /** A parameter shown as an editable curve under the timeline. */
 export interface Lane { id: string; node: string; param: string; comp: number }
 /** A frequency band of the music, drawn on the spectrum and usable by name in any expression or modulation. */
 export interface Band { id: string; name: string; lo: number; hi: number; gain: number; floor: number; attack: number; release: number }
 
-export interface Settings { width: number; height: number; fps: number; bpm: number; duration: number; /** Time of the first downbeat, seconds. */ offset?: number }
+export interface Settings { width: number; height: number; /** Optional output dimensions. The rendered frame is stretched to fill them. */ stretchOutput?: { width: number; height: number }; fps: number; bpm: number; duration: number; /** Time of the first downbeat, seconds. */ offset?: number }
 
 /** A MIDI file placed on the timeline. */
 export interface MidiClipData { id: string; name: string; path: string; start: number; mute?: boolean }
@@ -254,6 +254,8 @@ export interface Doc {
   /** Footage Auto Edit draws from: every source clip, with its length. */
   pool?: { path: string; name: string; dur: number }[];
   bands?: Band[];
+  /** Overrides Auto-frame without removing the cached subject paths. */
+  autoFrameEnabled?: boolean;
   /** Where the subject is in each piece of footage over its own time: a smoothed camera path, uv 0..1, `rate` samples a second. */
   focus?: Record<string, { rate: number; xy: number[] }>;
 }

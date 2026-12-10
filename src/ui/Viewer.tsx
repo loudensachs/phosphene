@@ -29,12 +29,13 @@ export function Viewer() {
       const dpr = window.devicePixelRatio || 1;
       const bw = box.clientWidth, bh = box.clientHeight;
       if (bw < 40 || bh < 40) return;
-      const s = project.doc.settings;
+      const settings = project.doc.settings;
+      const s = settings.stretchOutput ?? settings;
       const pad = 22;
       const k = Math.min((bw - pad * 2) / s.width, (bh - pad * 2 - 6) / s.height);
       const w = Math.max(8, Math.floor(s.width * k)), h = Math.max(8, Math.floor(s.height * k));
       const x = Math.floor((bw - w) / 2), y = Math.floor((bh - h) / 2) - 3;
-      if (cv.style.width !== `${w}px` || cv.style.left !== `${x}px` || cv.style.top !== `${y}px`) {
+      if (cv.style.width !== `${w}px` || cv.style.height !== `${h}px` || cv.style.left !== `${x}px` || cv.style.top !== `${y}px`) {
         cv.style.width = `${w}px`; cv.style.height = `${h}px`; cv.style.left = `${x}px`; cv.style.top = `${y}px`;
         hud.current!.style.cssText = `left:${x}px;top:${y + h + 5}px`;
         hud2.current!.style.cssText = `right:${bw - x - w}px;top:${y + h + 5}px`;
@@ -45,7 +46,9 @@ export function Viewer() {
       engine.present(ctx, project.doc.display, ui.get().viewer);
       if (n++ % 6 === 0) {
         const [rw, rh] = engine.resolution();
-        hud.current!.textContent = `${rw} × ${rh}   ${Math.round(k * (s.width / rw) * dpr * 100)}%`;
+        hud.current!.textContent = settings.stretchOutput
+          ? `${rw} × ${rh} → ${s.width} × ${s.height}`
+          : `${rw} × ${rh}   ${Math.round(k * (s.width / rw) * dpr * 100)}%`;
         hud2.current!.textContent = `${engine.fpsMeasured.toFixed(0)} fps`;
       }
     });
@@ -123,19 +126,19 @@ function ClipHandles({ rect }: { rect: { x: number; y: number; w: number; h: num
   if (!cl) return null;
   const lt = engine.time - cl.start;
   if (lt < 0 || lt > cl.dur) return null;
-  const s = project.doc.settings, k = rect.w / s.width;
+  const s = project.doc.settings, kx = rect.w / s.width, ky = rect.h / s.height;
   const mx = motionComp(cl, 'pos', 0, lt), my = motionComp(cl, 'pos', 1, lt), sc = motionComp(cl, 'scale', 0, lt), rot = motionComp(cl, 'rot', 0, lt);
-  const cx = rect.x + rect.w / 2 + mx * k, cy = rect.y + rect.h / 2 + my * k;
+  const cx = rect.x + rect.w / 2 + mx * kx, cy = rect.y + rect.h / 2 + my * ky;
   const down = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
     const el = e.currentTarget; el.setPointerCapture(e.pointerId); project.commit();
     const x0 = e.clientX, y0 = e.clientY, p0 = [mx, my], r0 = rot, rotate = e.altKey;
-    const box = el.getBoundingClientRect(), ox = box.left + cx - rect.x, oy = box.top + cy - rect.y, a0 = Math.atan2(y0 - oy, x0 - ox);
+    const box = el.getBoundingClientRect(), ox = box.left + cx - rect.x, oy = box.top + cy - rect.y, a0 = Math.atan2((y0 - oy) / ky, (x0 - ox) / kx);
     const mv = (ev: PointerEvent) => {
       const c2 = selectedClip(); if (!c2) return;
-      if (rotate) { let d = ((Math.atan2(ev.clientY - oy, ev.clientX - ox) - a0) * 180) / Math.PI; if (ev.shiftKey) d = Math.round(d / 15) * 15; setMotion(c2, 'rot', 0, +(r0 + d).toFixed(1)); return; }
-      let dx = (ev.clientX - x0) / k, dy = (ev.clientY - y0) / k;
+      if (rotate) { let d = ((Math.atan2((ev.clientY - oy) / ky, (ev.clientX - ox) / kx) - a0) * 180) / Math.PI; if (ev.shiftKey) d = Math.round(d / 15) * 15; setMotion(c2, 'rot', 0, +(r0 + d).toFixed(1)); return; }
+      let dx = (ev.clientX - x0) / kx, dy = (ev.clientY - y0) / ky;
       if (ev.shiftKey) { if (Math.abs(dx) > Math.abs(dy)) dy = 0; else dx = 0; }   // shift keeps to one axis
       setMotion(c2, 'pos', 0, Math.round(p0[0] + dx)); setMotion(c2, 'pos', 1, Math.round(p0[1] + dy));
     };
@@ -151,8 +154,8 @@ function ClipHandles({ rect }: { rect: { x: number; y: number; w: number; h: num
     <div className="clip-handles" style={{ left: rect.x, top: rect.y, width: rect.w, height: rect.h }} onPointerDown={down} onWheel={wheel}
       title="Drag to move · scroll to scale · Option-drag to rotate · Shift locks the axis or snaps to 15°">
       <svg width={rect.w} height={rect.h}>
-        <g transform={`translate(${cx - rect.x} ${cy - rect.y}) rotate(${rot})`}>
-          <rect x={(-rect.w / 2) * sc / 100} y={(-rect.h / 2) * sc / 100} width={(rect.w * sc) / 100} height={(rect.h * sc) / 100} fill="none" stroke="#e6b450" strokeWidth={1} strokeDasharray="5 4" opacity={0.8} />
+        <g transform={`translate(${cx - rect.x} ${cy - rect.y}) scale(1 ${ky/kx}) rotate(${rot})`}>
+          <rect x={(-rect.w / 2) * sc / 100} y={(-s.height * kx / 2) * sc / 100} width={(rect.w * sc) / 100} height={(s.height * kx * sc) / 100} fill="none" stroke="#e6b450" strokeWidth={1} strokeDasharray="5 4" opacity={0.8} />
           <line x1={-8} y1={0} x2={8} y2={0} stroke="#e6b450" strokeWidth={1.4} /><line x1={0} y1={-8} x2={0} y2={8} stroke="#e6b450" strokeWidth={1.4} />
         </g>
       </svg>
