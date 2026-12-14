@@ -216,9 +216,12 @@ class Ml {
     if (!j) this.jobs.set(id, (j = { key, kind, busy: null, grab: new Grabber(), out: null, outView: null, err: null, track: null, inst: null, ts: 0, seq: 0, range: [0, 0], skip: false }));
     return j;
   }
+  private encoders = new Map<Gpu, Pass>();
   private encoder(gpu: Gpu): Pass {
-    if (!this.encode || this.encodeGpu !== gpu) { this.encode = new Pass(gpu, ENCODE, 'rgba8unorm', 'ml:encode'); this.encodeGpu = gpu; }
-    return this.encode;
+    // one per device: the Style Lab runs its own engines beside the main one
+    let e = this.encoders.get(gpu);
+    if (!e) this.encoders.set(gpu, (e = new Pass(gpu, ENCODE, 'rgba8unorm', 'ml:encode')));
+    return e;
   }
 
   /** Upload a float map into the job's r16float texture. */

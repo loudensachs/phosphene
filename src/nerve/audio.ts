@@ -42,6 +42,8 @@ export class AudioEngine {
   private startedAt = 0; // ctx time at play
   private startOffset = 0; // transport time at play
   playing = false;
+  /** Master level of what is heard; analysis is not affected, so a silent engine still feels the beat. */
+  volume = 1;
   live: AnalyserNode | null = null;
   private liveStream: MediaStream | null = null;
 
@@ -53,7 +55,7 @@ export class AudioEngine {
   private avgLow = 0; private avgFull = 0;
   private liveBuf = new Float32Array(N);
   frame: AudioFrame = {
-    level: 0, bass: 0, lowmid: 0, mid: 0, high: 0, air: 0, kick: 0, onset: 0,
+    level: 0, bass: 0, lowmid: 0, mid: 0, high: 0, air: 0, kick: 0, onset: 0, groove: 0, flow: 0,
     spectrum: new Float32Array(BINS), wave: new Float32Array(BINS),
   };
 
@@ -101,7 +103,7 @@ export class AudioEngine {
       const src = ctx.createBufferSource();
       src.buffer = t.buffer;
       const gain = ctx.createGain();
-      gain.gain.value = td.gain;
+      gain.gain.value = td.gain * this.volume;
       // every track runs through its effect chain, so effects can be switched on live
       const chain = buildChain(ctx, td.fx, bpm);
       src.connect(gain).connect(chain.input); chain.output.connect(ctx.destination);
@@ -171,11 +173,34 @@ export class AudioEngine {
     return st ? (dot < 0 ? st.level : name.endsWith('.hit') ? st.hit : st.level) : 0;
   }
 
+  /** How hard the music hits on every sixteenth counted from `offset` (seconds into the track), 0..1: what an edit should cut on. */
+  accentMap(id: string, bpm: number, offset: number): number[] | null {
+    const tr = this.tracks.get(id);
+    if (!tr || !(bpm > 0)) return null;
+    const hop = 512, x = tr.mono, n = Math.floor(x.length / hop), fps = tr.sr / hop;
+    const env = new Float32Array(n);
+    let prev = 0, hp = 0, lastS = 0;
+    for (let i = 0; i < n; i++) {
+      let e = 0;
+      for (let k = 0; k < hop; k++) { const v = x[i * hop + k]; hp = 0.95 * (hp + v - lastS); lastS = v; e += hp * hp; }
+      const l = Math.log(1 + 1000 * e / hop);
+      env[i] = Math.max(0, l - prev); prev = l;
+    }
+    const out: number[] = [], slot = ((60 / bpm) * fps) / 4;
+    for (let j = 0; offset * fps + j * slot < n - 2; j++) {
+      const c = Math.round(offset * fps + j * slot); let m = 0;
+      for (let i = Math.max(0, c - 2); i <= Math.min(n - 1, c + 3); i++) m = Math.max(m, env[i]);
+      out.push(m);
+    }
+    const sorted = [...out].sort((p, q) => p - q), top = sorted[Math.floor(sorted.length * 0.97)] || 1e-6;
+    return out.map(v => Math.round(Math.min(1, v / top) * 100) / 100);
+  }
+
   /**
    * Song analysis: tempo, first downbeat and sections, from the onset-strength envelope.
    * Deterministic and offline; results are stored in the project.
    */
-  analyzeSong(id: string): { bpm: number; offset: number; confidence: number; alt?: number; sections: { t: number; level: number; name: string }[]; profile: { bass: number; bright: number; density: number; dynamic: number } } | null {
+  analyzeSong(id: string): { bpm: number; offset: number; confidence: number; alt?: number; sections: { t: number; level: number; name: string }[]; profile: { bass: number; bright: number; density: number; dynamic: number }; accents: number[] } | null {
     const tr = this.tracks.get(id);
     if (!tr) return null;
     const hop = 512, x = tr.mono, sr = tr.sr, n = Math.floor(x.length / hop);
@@ -224,10 +249,11 @@ export class AudioEngine {
       density: Math.min(1, peaks / (x.length / sr) / 7),
       dynamic: Math.min(1, Math.sqrt(lv.reduce((a, b) => a + (b - lm) * (b - lm), 0) / Math.max(1, lv.length)) * 3),
     };
-    return { bpm, offset, confidence: tempo.confidence, alt: tempo.candidates[0]?.[0], sections, profile };
+    const accents = this.accentMap(id, bpm, offset) ?? [];
+    return { bpm, offset, confidence: tempo.confidence, alt: tempo.candidates[0]?.[0], sections, profile, accents };
   }
 
-  resetState() { this.stemState.clear(); this.prevLow = this.prevFull = this.avgLow = this.avgFull = 0; this.frame.kick = this.frame.onset = 0; }
+  resetState() { this.stemState.clear(); this.prevLow = this.prevFull = this.avgLow = this.avgFull = 0; this.frame.kick = this.frame.onset = this.frame.groove = this.frame.flow = 0; }
 
   /** Analyse the window ending at transport time `t`. Sequential calls carry envelope state. */
   analyze(t: number, dt: number, data: AudioTrackData[]): AudioFrame {
@@ -259,6 +285,7 @@ export class AudioEngine {
       frame.spectrum.fill(0);
       frame.level = frame.bass = frame.lowmid = frame.mid = frame.high = frame.air = 0;
       frame.kick *= Math.exp(-dt * 8); frame.onset *= Math.exp(-dt * 8);
+      frame.groove *= Math.exp(-dt * 3.5); frame.flow *= Math.exp(-dt * 0.7);
       return frame;
     }
     for (let i = 0; i < N; i++) re[i] *= win[i];
@@ -297,6 +324,11 @@ export class AudioEngine {
     const decay = Math.exp(-dt * 9);
     frame.kick = fluxLow > this.avgLow * 2.2 + 0.004 ? 1 : frame.kick * decay;
     frame.onset = fluxFull > this.avgFull * 2.2 + 0.006 ? 1 : frame.onset * decay;
+    // the same hits and loudness with the corners taken off, for motion that should breathe rather than jolt:
+    // groove swells into each low hit over a few frames and lets go slowly; flow is loudness over a bar or so
+    const kHit = Math.min(1, frame.kick);
+    frame.groove += (kHit - frame.groove) * (1 - Math.exp(-dt * (kHit > frame.groove ? 22 : 3.5)));
+    frame.flow += (frame.level - frame.flow) * (1 - Math.exp(-dt * (frame.level > frame.flow ? 2.8 : 0.7)));
     this.prevLow = rawLow; this.prevFull = rawFull;
     return frame;
   }

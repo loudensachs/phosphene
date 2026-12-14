@@ -1,4 +1,4 @@
-// Auto Edit: cuts the project's footage to the song. Every cut lands on the beat; shot length follows the song's
+// Auto Edit: cuts the project's footage to the song (or dresses the cut already on the timeline), from a Style Lab recipe. Every cut lands on the beat; shot length follows the song's
 // energy; clips are picked for variety and for movement that suits the moment; each clip gets an effect, a
 // transition and sometimes a blend; and a grouped effects network is built to play those choices. One undo step.
 import type { Clip, Doc, NodeData } from '../nerve/types';
@@ -9,11 +9,12 @@ import { host } from './host';
 import { analyzeSong, musicTrack } from './actions';
 import { makeGroup, tidy } from './graphView';
 
-import { resolveStyle, type EditOptions } from './editStyles';
-export * from './editStyles';
+import type { Project } from '../nerve/project';
+import type { Title } from '../nerve/types';
+import type { Recipe } from './recipe';
 
 interface Stats { dur: number; rate: number; motion: number[]; luma: number[] }
-interface Source { path: string; name: string; dur: number; stats: Stats | null; cuts?: number[] }
+export interface Source { path: string; name: string; dur: number; stats: Stats | null; cuts?: number[] }
 /** A stretch of one file the planner can draw from: one shot of an edited video, or a chunk of a long take. */
 interface Seg extends Source { key: string; a: number; b: number }
 
@@ -31,7 +32,7 @@ export function footagePool(doc: Doc): { path: string; name: string; dur: number
   for (const t of doc.tracks) for (const c of t.clips) if (c.kind === 'video' && !seen.has(c.path)) seen.set(c.path, { path: c.path, name: c.name, dur: c.srcDur || c.in + c.dur });
   return [...seen.values()];
 }
-async function measure(pool: { path: string; name: string; dur: number }[], onStage: (s: string) => void): Promise<Source[]> {
+export async function measure(pool: { path: string; name: string; dur: number }[], onStage: (s: string) => void): Promise<Source[]> {
   const out: Source[] = [];
   let done = 0;
   const todo = pool.filter(p => !cached(p.path));
@@ -66,6 +67,7 @@ async function measure(pool: { path: string; name: string; dur: number }[], onSt
 // ---------------- planning ----------------
 function rng(seed: number) { let a = seed >>> 0 || 1; return () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 const pickW = <T,>(r: () => number, items: [T, number][]) => { const tot = items.reduce((a, b) => a + b[1], 0); let x = r() * tot; for (const [v, w] of items) { x -= w; if (x <= 0) return v; } return items[items.length - 1][0]; };
+const odds = (w: number[]): [number, number][] => w.map((x, i) => [i, x] as [number, number]).filter(([i, x]) => i > 0 && x > 0);
 
 /** Splits footage into shots at its cuts; long unbroken stretches become ~8 s chunks so even one take can be cut up. */
 function segments(sources: Source[]): Seg[] {
@@ -83,21 +85,30 @@ function segments(sources: Source[]): Seg[] {
   return out;
 }
 
-interface Plan { main: Clip[]; second: Clip[]; start: number; end: number; rises: [number, number][] }
+export interface Plan { main: Clip[]; second: Clip[]; titles: Title[]; start: number; end: number; rises: [number, number][] }
+const MOSH = (tr: number) => (tr >= 1 && tr <= 4) || tr >= 6;
 
-function plan(doc: Doc, files: Source[], o: EditOptions, start: number, end: number): Plan {
+/** Shared by both ways of cutting: the song's grid and energy, footage picking, and the per-shot choices of a recipe. */
+function tools(doc: Doc, files: Source[], R: Recipe) {
   const sources = segments(files), nFiles = files.length;
-  const r = rng(o.seed * 7919 + 13), sty = resolveStyle(o);
+  const r = rng(R.seed * 7919 + 13);
   const bpm = doc.settings.bpm, beat = 60 / bpm, off = doc.settings.offset ?? 0;
   const secs = doc.sections.length ? doc.sections : [{ t: 0, level: 0.7, name: 'Main' }];
   const energyAt = (t: number) => { let s = secs[0]; for (const q of secs) if (q.t <= t + 1e-3) s = q; return s; };
   const nextSection = (t: number) => secs.find(q => q.t > t + 0.05)?.t ?? Infinity;
-  const grid = (t: number) => off + Math.round((t - off) / beat) * beat;
+  const grid = (t: number, step = 1) => off + Math.round((t - off) / (beat * step)) * beat * step;
+  // where the song hits, per sixteenth (from the song analysis); empty when the song has not been analysed for it
+  const AM = (doc as any).accents as { t0: number; bpm: number; v: number[] } | undefined;
+  const hasAcc = !!AM && Math.abs(AM.bpm - bpm) < 0.01 && AM.v.length > 16;
+  const acc = (t: number) => (hasAcc ? AM!.v[Math.round((t - AM!.t0) / (beat / 4))] ?? 0 : 0);
+  /** How busy a stretch is between the beats: fills, rolls and syncopation score high. */
+  const busy = (a: number, b: number) => { let s = 0, n = 0; for (let i = 0; a + (i * beat) / 4 < b - 1e-3; i++) if (i % 4) { s += acc(a + (i * beat) / 4); n++; } return n ? s / n : 0; };
   // all footage motion, ranked, so "high motion" means high for this footage
   const all = sources.flatMap(s => s.stats?.motion ?? []).sort((a, b) => a - b);
   const rank = (m: number) => { let lo = 0, hi = all.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (all[mid] < m) lo = mid + 1; else hi = mid; } return all.length ? lo / all.length : 0.5; };
   const used = new Map<string, [number, number][]>(), count = new Map<string, number>();
   const spots: { path: string; t: number }[] = [];
+  const lumaOf = (s: Seg, inn: number, d: number) => { const st = s.stats; if (!st?.luma.length) return 0.3; const a = Math.floor(inn * st.rate), ls = st.luma.slice(a, Math.max(a + 1, Math.ceil((inn + d) * st.rate))); return ls.length ? ls.reduce((x, y) => x + y, 0) / ls.length : 0.3; };
   const window = (s: Seg, d: number, want: number, avoidDark: boolean, reuse = false) => {
     const st = s.stats, lo = Math.max(0.25, s.a + 0.1), hi = Math.min(s.dur - 0.15, s.b - 0.05);
     if (hi - lo < d) return null;
@@ -115,9 +126,9 @@ function plan(doc: Doc, files: Source[], o: EditOptions, start: number, end: num
     }
     return best;
   };
+  type Pick = { s: Seg; inn: number; score: number };
   // `avoid` holds segment keys (and file paths when there are several files) used just before
-  const choose = (d: number, want: number, avoid: string[]) => {
-    type Pick = { s: Seg; inn: number; score: number };
+  const choose = (d: number, want: number, avoid: string[], bias?: (s: Seg, inn: number) => number): Pick | null => {
     let pick = null as Pick | null;
     for (const reuse of [false, true]) {
       for (const s of sources) {
@@ -126,7 +137,7 @@ function plan(doc: Doc, files: Source[], o: EditOptions, start: number, end: num
         if (!w) continue;
         // stay away from the part of the same file the last shots came from: undetected cuts would otherwise repeat a scene
         const near = spots.slice(-3).some(q => q.path === s.path && Math.abs(q.t - w.inn) < 30) ? 1.4 : 0;
-        const score = w.score - (count.get(s.key) ?? 0) * 0.55 - (nFiles > 1 ? (count.get(s.path) ?? 0) * 0.3 : 0) - (reuse ? 1 : 0) - near;
+        const score = w.score - (count.get(s.key) ?? 0) * 0.55 - (nFiles > 1 ? (count.get(s.path) ?? 0) * 0.3 : 0) - (reuse ? 1 : 0) - near + (bias ? bias(s, w.inn) : 0);
         if (!pick || score > pick.score) pick = { s, inn: w.inn, score };
       }
       if (pick) break;   // only reuse footage once nothing fresh is left
@@ -137,73 +148,187 @@ function plan(doc: Doc, files: Source[], o: EditOptions, start: number, end: num
     }
     return pick;
   };
-  // shot lengths in seconds by energy and pace, then snapped to whole beats (powers of two, so cuts stay on the bar)
-  const lengths = (e: number): number[] => {
-    const pm = [1.5, 1, 0.65][o.pace] * sty.length;
-    const secsFor = e > 0.72 ? [1.4, 2.2, 2.8] : e < 0.4 ? [4, 5.5, 7] : [2.4, 3.2, 4.2];
-    return secsFor.map(x => { const b = (x * pm) / beat; return Math.max(2, 2 ** Math.round(Math.log2(b))); });
+  const clipOf = (p: Pick, t: number, d: number, inn = p.inn): Clip => ({ id: uid('c'), path: p.s.path, name: p.s.name, start: +t.toFixed(4), in: +inn.toFixed(3), dur: +d.toFixed(4), speed: 1, srcDur: p.s.dur, kind: 'video' });
+  const FX = odds(R.fx), TR = odds(R.tr), BL = odds(R.bl), HIT = odds(R.hit);
+  let lastFx = 0;
+  /** The recipe's choices for one shot: its effect, colour hit and the transition into it. */
+  const dress = (c: Clip, e: number, first: boolean, sectionStart: boolean, rate = 1) => {
+    delete c.fx; delete c.hit; delete c.trans; delete c.transLen;
+    if (FX.length && r() < R.fxRate * rate) { let fx = pickW(r, FX); if (fx === lastFx) fx = pickW(r, FX); c.fx = fx; lastFx = fx; } else lastFx = 0;
+    if (HIT.length && r() < R.hitRate * rate * (e > 0.72 ? 1.3 : e < 0.4 ? 0.5 : 1)) c.hit = pickW(r, HIT);
+    if (!first && TR.length) {
+      const pTr = Math.min(0.97, R.trRate * (e > 0.72 ? 1.1 : 0.9));
+      if ((sectionStart && R.accents && pTr > 0) || r() < pTr * rate) c.trans = pickW(r, TR);
+      if (c.trans && MOSH(c.trans)) {
+        // a held mosh lasts a share of the shot; otherwise it is a short carry sized to the energy
+        const short = (c.trans <= 4 ? 0.38 : 0.6) * (e > 0.72 ? 0.8 : e < 0.4 ? 1.5 : 1);
+        // held, but never past about a bar: a mosh left longer settles into one flat colour
+        c.transLen = +Math.min(c.dur, Math.max(short * (0.5 + R.hold), Math.min(c.dur, beat * (c.trans === 2 ? 2 : 4.5)) * R.hold)).toFixed(3);   // a bloom washes out soonest
+      }
+    }
   };
+  /** Titles from the recipe: on every loud section, or every few bars. Titles typed on the timeline are kept. */
+  const titles = (start: number, end: number): Title[] => {
+    const mine = (doc.titles ?? []).filter(x => !x.id.startsWith('ta'));
+    const T = R.title, text = T.text.trim();
+    if (!T.when || !text) return mine;
+    const out: Title[] = [...mine], len = Math.max(0.2, T.beats * beat);
+    const put = (t: number) => { if (t >= start - 1e-3 && t + 0.2 < end && !out.some(x => t < x.start + x.dur && t + len > x.start)) out.push({ id: uid('ta'), text, start: +t.toFixed(4), dur: +Math.min(len, end - t).toFixed(4) }); };
+    if (T.when === 1) {
+      const loud = secs.filter((q, i) => q.level > 0.72 && (i === 0 || secs[i - 1].level <= 0.72));
+      if (!loud.length) put(grid(start)); else for (const q of loud) put(grid(Math.max(q.t, start)));
+    } else for (let t = grid(start, 4); t < end; t += Math.max(1, T.every) * 4 * beat) put(t);
+    return out.sort((a, b) => a.start - b.start);
+  };
+  return { r, beat, off, secs, hasAcc, acc, busy, energyAt, nextSection, grid, choose, clipOf, dress, titles, lumaOf, nFiles, BL, HIT };
+}
+
+/** Auto cut: shots on the beat whose length follows the song, bursts of flash cuts in the loud bars, stutters. */
+export function plan(doc: Doc, files: Source[], R: Recipe, start: number, end: number): Plan {
+  const k = tools(doc, files, R), { r, beat, off, secs, grid, choose, clipOf } = k;
   const main: Clip[] = [], second: Clip[] = [], rises: [number, number][] = [];
-  let t = start, lastFx = 0, lastBlend = false, k = 0;
+  let t = start, lastBlend = false, n = 0;
   const recent: string[] = [], recentPaths: string[] = [];
+  const note = (p: { s: Seg; inn: number }) => { recent.push(p.s.key); recentPaths.push(p.s.path); };
+  const beatsFor = (e: number) => {
+    const b = R.len[e > 0.72 ? 2 : e < 0.4 ? 0 : 1];
+    const x = r(), v = R.vary;
+    return Math.max(1, x < v * 0.3 ? b / 2 : x > 1 - v * 0.2 ? b * 2 : b);
+  };
   while (t < end - 0.2) {
-    const sec = energyAt(t), e = sec.level;
-    let beats = lengths(e)[Math.floor(r() * lengths(e).length)];
-    // two quick shots at the end of a four-bar phrase in the loud parts
-    const barNo = Math.round((t - off) / (beat * 4));
-    if (e > 0.72 && o.pace > 0 && barNo % 4 === 3 && beats >= 4 && r() < 0.45) beats = 2;
-    let e2 = Math.min(end, grid(t + beats * beat), grid(nextSection(t)));
+    const e = k.energyAt(t).level;
+    const sectionStart = secs.some(q => Math.abs(q.t - t) < 0.1) && t > start + 0.1;
+    const onBar = Math.abs((t - off) / (beat * 4) - Math.round((t - off) / (beat * 4))) < 0.02;
+    // the bar before a loud section pulls in
+    if (sectionStart && e > 0.72 && main.length) rises.push([t - beat * 4, t]);
+
+    // ---- a burst: one bar of flash cuts, usually back and forth between two scenes ----
+    // with the song's hits known, the busy bars (fills, rolls) are the ones that burst, and the cuts fall on the hits
+    const burstOdds = R.burst * (e > 0.72 ? 1 : 0.5) * (k.hasAcc ? Math.min(1.6, 0.3 + k.busy(t, t + beat * 4) * 2.6) : 1);
+    if (R.burst > 0 && e > 0.55 && onBar && n > 0 && !sectionStart && end - t > beat * 4.5 && r() < burstOdds) {
+      const span = Math.min(beat * 4, grid(k.nextSection(t)) - t), step = beat * R.burstStep;
+      const at0: number[] = [0];
+      if (k.hasAcc) { for (let q = beat / 4; q < span - step * 0.5; q += beat / 4) { const gap = q - at0[at0.length - 1]; if (gap >= step - 1e-3 && (k.acc(t + q) >= 0.3 || gap >= step * 2 - 1e-3)) at0.push(q); } }
+      else for (let i = 1; i < Math.round(span / step); i++) at0.push(i * step);
+      const cuts = at0.length;
+      if (cuts >= 2 && span > beat * 1.9) {
+        const A = choose(span + 0.05, 0.75, recent.slice(-2));
+        // the second scene should look unlike the first: another file if there is one, and far from it in brightness
+        const B = A && R.intercut ? choose(span + 0.05, 0.7, [A.s.key, ...(k.nFiles > 1 ? [A.s.path] : [])], (s, inn) => Math.min(1.5, Math.abs(k.lumaOf(s, inn, span) - k.lumaOf(A.s, A.inn, span)) * 4)) : null;
+        if (A && (B || !R.intercut)) {
+          for (let i = 0; i < cuts; i++) {
+            const at = t + at0[i], step = (at0[i + 1] ?? span) - at0[i];
+            let p = i % 2 && B ? B : A, inn = p.inn + at0[i];
+            if (!R.intercut && i > 0) { const q = choose(step + 0.05, 0.8, recent.slice(-2)); if (q) { p = q; inn = q.inn; } }
+            const c = clipOf(p, at, Math.min(step, t + span - at), inn);
+            // inside a burst only the odd cuts are dressed, so the two scenes stay told apart
+            if (i % 2) { k.dress(c, e, false, false, 0.8); delete c.fx; if (c.transLen) c.transLen = Math.min(c.transLen, c.dur); }
+            else if (i === 0) k.dress(c, e, false, false, 1);
+            if (i === 0) delete c.hit;
+            main.push(c); note(p);
+          }
+          t += span; n += cuts; lastBlend = false;
+          continue;
+        }
+      }
+    }
+
+    let beats = beatsFor(e);
+    // the shot ends on the hardest hit near its length, bar lines preferred, not just wherever the count runs out
+    if (k.hasAcc && beats >= 2) {
+      let best = beats, top = -1;
+      for (let j = Math.max(1, Math.ceil(beats * 0.5)); j <= Math.floor(beats * 1.5); j++) {
+        const c = t + j * beat, bars = (c - off) / (beat * 4);
+        const sc = k.acc(c) + (Math.abs(bars - Math.round(bars)) < 0.02 ? 0.3 : 0) + (j === beats ? 0.12 : 0) - (Math.abs(j - beats) / beats) * 0.25;
+        if (sc > top) { top = sc; best = j; }
+      }
+      beats = best;
+    }
+    // a hard off-beat hit in a loud bar takes the cut early
+    else if (k.hasAcc && beats === 1 && e > 0.72 && k.acc(t + beat / 2) > 0.75 && k.acc(t + beat / 2) > k.acc(t + beat) + 0.25) beats = 0.5;
+    let e2 = Math.min(end, grid(t + beats * beat), grid(k.nextSection(t)));
     if (e2 - t < beat * 0.9) e2 = Math.min(end, grid(t + beats * beat));
     if (end - e2 < beat * 1.5) e2 = end;
-    // Long presets can ask for more footage than any single source segment holds.
-    const avoid = [...recent.slice(-2), ...(nFiles >= 3 ? recentPaths.slice(-1) : [])];
-    const findShot = (until:number) => {
-      const want = Math.min(1, 0.25 + e * 0.75);
-      return choose(until-t+0.05,want,avoid) ?? choose(until-t+0.05,want,[]);
-    };
+    // long shots can ask for more footage than any single source segment holds
+    const avoid = [...recent.slice(-2), ...(k.nFiles >= 3 ? recentPaths.slice(-1) : [])];
+    const findShot = (until: number) => { const want = Math.min(1, 0.25 + e * 0.75); return choose(until - t + 0.05, want, avoid) ?? choose(until - t + 0.05, want, []); };
     let pick = findShot(e2);
-    while (!pick && e2-t > beat+0.001) {
-      e2 = Math.min(e2-beat*0.5, grid(t+(e2-t)/2));
-      if (e2 <= t) break;
-      pick = findShot(e2);
-    }
-    const d = e2 - t;
+    while (!pick && e2 - t > beat + 0.001) { e2 = Math.min(e2 - beat * 0.5, grid(t + (e2 - t) / 2)); if (e2 <= t) break; pick = findShot(e2); }
     if (!pick) break;
-    recent.push(pick.s.key); recentPaths.push(pick.s.path); spots.push({ path: pick.s.path, t: pick.inn });
-    const sectionStart = secs.some(q => Math.abs(q.t - t) < 0.1) && t > start + 0.1;
-    const c: Clip = { id: uid('c'), path: pick.s.path, name: pick.s.name, start: +t.toFixed(4), in: +pick.inn.toFixed(3), dur: +d.toFixed(4), speed: 1, srcDur: pick.s.dur, kind: 'video' };
-    // effect
-    const pFx = [0.35, 0.6, 0.85, 0][o.effects] * sty.fxMul;
-    if (r() < pFx) { let fx = pickW(r, sty.fx); if (fx === lastFx) fx = pickW(r, sty.fx); c.fx = fx; lastFx = fx; } else lastFx = 0;
-    // transition into it
-    if (k > 0) {
-      const pTr = Math.min(0.95, [0.3, 0.55, 0.8, 0][o.transitions] * sty.trMul * (e > 0.72 ? 1.1 : 0.9));
-      if (sectionStart && o.accents && pTr > 0) c.trans = pickW(r, sty.tr);
-      else if (r() < pTr) c.trans = pickW(r, sty.tr);
-      if (c.trans && c.trans !== 5) c.transLen = Math.min(d, o.duration * (e > 0.72 ? 0.3 : e < 0.4 ? 0.6 : 0.38));
+    const d = e2 - t;
+    note(pick);
+    // ---- a stutter: the first beat of the shot repeats its opening quarter ----
+    let head = 0;
+    if (R.stutter > 0 && e > 0.6 && d >= beat * 2 - 1e-3 && r() < R.stutter) {
+      const q = beat / 4;
+      for (let i = 0; i < 3; i++) { const c = clipOf(pick, t + i * q, q); if (i === 0) k.dress(c, e, n === 0, sectionStart); delete c.fx; delete c.hit; if (c.transLen) c.transLen = Math.min(c.transLen, q); main.push(c); }
+      head = q * 3;
     }
+    const c = clipOf(pick, t + head, d - head);
+    k.dress(c, e, n === 0 || head > 0, sectionStart && !head);
     // blend with a second picture
-    if (o.blends && d >= beat * 3.5 && !lastBlend && r() < sty.blendRate * o.density) {
-      const b2 = choose(d + 0.05, 0.6, [pick.s.key, ...recent.slice(-2), ...(nFiles > 1 ? [pick.s.path] : [])]);
-      if (b2) { c.blend = pickW(r, sty.bl); second.push({ id: uid('c'), path: b2.s.path, name: b2.s.name, start: c.start, in: +b2.inn.toFixed(3), dur: c.dur, speed: 1, srcDur: b2.s.dur, kind: 'video' }); lastBlend = true; }
+    if (k.BL.length && d >= beat * 3.5 && !lastBlend && !head && r() < R.blRate) {
+      const b2 = choose(d + 0.05, 0.6, [pick.s.key, ...recent.slice(-2), ...(k.nFiles > 1 ? [pick.s.path] : [])]);
+      if (b2) { c.blend = pickW(r, k.BL); second.push(clipOf(b2, c.start, c.dur)); lastBlend = true; }
     } else lastBlend = false;
     // a cross mosh borrows another clip's motion for its few frames
     if (c.trans === 4) {
       const prevBlend = main.length && main[main.length - 1].blend;
-      const b3 = !prevBlend && choose(1.1, 0.8, [pick.s.key, ...(nFiles > 1 ? [pick.s.path] : [])]);
-      if (b3) second.push({ id: uid('c'), path: b3.s.path, name: b3.s.name, start: +(t - 0.2).toFixed(4), in: +b3.inn.toFixed(3), dur: 1.1, speed: 1, srcDur: b3.s.dur, kind: 'video' });
-      else c.trans = 1;
+      const b3 = !prevBlend && !c.blend && choose(1.1, 0.8, [pick.s.key, ...(k.nFiles > 1 ? [pick.s.path] : [])]);
+      if (b3) second.push(clipOf(b3, t - 0.2, 1.1));
+      else if (!c.blend) c.trans = 1;
     }
-    // the bar before a loud section pulls in
-    if (sectionStart && e > 0.72 && main.length) rises.push([t - beat * 4, t]);
-    main.push(c); t = e2; k++;
+    main.push(c); t = e2; n++;
   }
-  return { main, second: second.sort((a, b) => a.start - b.start), start, end, rises };
+  return { main, second: second.sort((a, b) => a.start - b.start), titles: k.titles(start, end), start, end, rises };
+}
+
+/** Keep my cut: the clips stay where they were put; the recipe only dresses them, joins them and blends what sits above. */
+export function planKeep(doc: Doc, files: Source[], R: Recipe, start: number, end: number): Plan {
+  const k = tools(doc, files, R), { r, beat, grid, choose, clipOf } = k;
+  const inRange = (c: Clip) => c.start + c.dur > start + 1e-3 && c.start < end - 1e-3;
+  const main = (doc.tracks[0]?.clips ?? []).map(c => ({ ...c })).sort((a, b) => a.start - b.start);
+  const second = (doc.tracks[1]?.clips ?? []).map(c => ({ ...c })).sort((a, b) => a.start - b.start);
+  // stitch: cuts close to a beat move onto it, and hairline gaps between clips close
+  if (R.snap) for (let i = 1; i < main.length; i++) {
+    const a = main[i - 1], b = main[i];
+    if (!inRange(b) || Math.abs(b.start - (a.start + a.dur)) > 0.12) continue;
+    const cut = b.start, g = grid(cut), to = Math.abs(g - cut) < beat * 0.3 ? g : cut;
+    // only as far as both clips have footage for
+    const room = b.kind === 'video' ? b.in / b.speed : Infinity, tail = a.kind === 'video' && !a.loop ? (a.srcDur - a.in) / a.speed - a.dur : Infinity;
+    const move = Math.max(-Math.min(room, a.dur - 0.08), Math.min(to - cut, tail, b.dur - 0.08));
+    const bEnd = b.start + b.dur;
+    b.start = +(cut + move).toFixed(4); b.dur = +(bEnd - b.start).toFixed(4); if (b.kind === 'video') b.in = +Math.max(0, b.in + move * b.speed).toFixed(3);
+    a.dur = +(b.start - a.start).toFixed(4);
+  }
+  const rises: [number, number][] = [];
+  let lastBlend = false;
+  main.forEach((c, i) => {
+    if (!inRange(c)) return;
+    const e = k.energyAt(c.start).level, prev = main[i - 1];
+    const joined = !!prev && Math.abs(c.start - (prev.start + prev.dur)) < 0.15;
+    const sectionStart = k.secs.some(q => Math.abs(q.t - c.start) < beat * 0.5) && i > 0;
+    if (sectionStart && e > 0.72) rises.push([c.start - beat * 4, c.start]);
+    // a flash-length clip is part of a burst the user cut: dress it lightly
+    k.dress(c, e, !joined, sectionStart && joined, c.dur < beat * 0.9 ? 0.6 : 1);
+    if (c.dur < beat * 0.9) delete c.fx;
+    // whatever was placed on the track above is blended in; otherwise the recipe may find a second picture
+    const over = second.find(s => Math.min(s.start + s.dur, c.start + c.dur) - Math.max(s.start, c.start) > c.dur * 0.5);
+    delete c.blend;
+    if (over) c.blend = k.BL.length ? pickW(r, k.BL) : 5;
+    else if (R.secondFill && k.BL.length && c.kind === 'video' && c.dur >= beat * 3.5 && !lastBlend && r() < R.blRate) {
+      const b2 = choose(c.dur + 0.05, 0.6, [c.path]);
+      if (b2) { c.blend = pickW(r, k.BL); second.push(clipOf(b2, c.start, c.dur)); }
+    }
+    lastBlend = !!c.blend && !over;
+    if (c.trans === 4 && !second.some(s => s.start < c.start + 0.5 && s.start + s.dur > c.start - 0.2)) c.trans = 1;
+  });
+  return { main, second: second.sort((a, b) => a.start - b.start), titles: k.titles(start, end), start, end, rises };
 }
 
 // ---------------- network ----------------
-function buildNetwork(o: EditOptions, rises: [number, number][], lowSections: [number, number][]) {
-  const sty = resolveStyle(o);
+export function buildNetwork(project: Project, R: Recipe, rises: [number, number][], lowSections: [number, number][], extraTracks = 0, groups = true) {
+  const K = R.look;
   for (const n of [...project.doc.nodes]) project.removeNodes([n.id]);
   project.tx(d => { d.groups = []; });
   const made: Record<string, string[]> = {};
@@ -250,6 +375,12 @@ function buildNetwork(o: EditOptions, rises: [number, number][], lowSections: [n
   prev = gate('bl', prev, wn, 'window', 'blend(4)');
   const db = N('bl', 'comp', 'double', { mode: 2, opacity: 0.62 }); C(L1, db, 0); C(L2, db, 1);
   prev = gate('bl', prev, db, 'double', 'blend(5)');
+  // any further layers the user stacked sit over the blended picture
+  for (let i = 0; i < extraTracks; i++) { const Lx = N('io', 'layer', 'layer' + (i + 3), { track: i + 3 }); const m = N('bl', 'comp', 'layer' + (i + 3) + '_over', { mode: 0 }); C(prev, m, 0); C(Lx, m, 1); prev = m; }
+  // titles go on before the transitions, so a mosh tears the letters along with the picture
+  const T = R.title;
+  const ttl = N('ti', 'text', 'title', { timeline: true, content: '', face: T.face, style: T.style, size: T.size, pos: [0.5, T.y], upper: false, tracking: 0.06, shadow: 0.25 }, { opacity: 'min(1, tin / 0.04) * min(1, tout / 0.08)' }); C(prev, ttl); prev = ttl;
+  const tsh = N('ti', 'rgbshift', 'title_split', { jitter: 0.002 }, { amount: 'title * (exp(-tin / 0.12) * 0.02 + groove * 0.004)', angle: 'beat * 90' }); C(prev, tsh); prev = tsh;
   // transitions
   const frame = prev, heal = 'mosh(0) > 0.5 ? 0 : 0.15';
   const K1 = N('tr', 'datamosh', 'mosh_carry', { threshold: 0, block: 0.008, smear: 0.25, chroma: 0.15, amount: 0.85 }, { refresh: heal, keyframe: '1 - bleed(1)' }); C(frame, K1);
@@ -259,50 +390,67 @@ function buildNetwork(o: EditOptions, rises: [number, number][], lowSections: [n
   prev = frame;
   for (const [k, K] of [[1, K1], [2, K2], [3, K3], [4, K4]] as [number, NodeData][]) prev = gate('tr', prev, K, 'pick' + k, `bleed(${k})`);
   const mh = N('tr', 'hsv', 'mosh_hue', { speed: 0, vibrance: 0.1 }, { hue: 'mosh(3) * -12 + (mosh(0) - mosh(3)) * 6', saturation: '1.04 + mosh(0) * 0.12' }); C(prev, mh); prev = mh;
+  // colour hits: a look that snaps on for one clip
+  const hh = N('hi', 'hsv', 'hit_hue', { speed: 0 }, { hue: 'hit(1) * (70 + beat * 140)', saturation: '1 + hit(1) * 0.7 + hit(3) * 0.5' }); C(prev, hh); prev = hh;
+  const so = N('hi', 'wgsl', 'hit_solarize', {}, { p1: 'hit(2)' }); C(prev, so); prev = so;
+  project.setParam(so.id, 'code', 'fn op(uv: vec2f) -> vec4f {\n  let c = textureSampleLevel(a, smp, uv, 0.0);\n  let x = clamp(c.rgb, vec3f(0.0), vec3f(1.0));\n  let s = abs(sin(x * 4.2 + vec3f(0.0, 0.6, 1.3)));\n  return vec4f(mix(c.rgb, s * s * 1.15, u.p1), c.a);\n}', false);
+  const po = N('hi', 'posterize', 'hit_poster', { steps: 4, gamma: 2.2 }); C(prev, po); prev = gate('hi', prev, po, 'hit_poster', 'hit(3)');
+  const iv = N('hi', 'invert', 'hit_invert', {}, { amount: 'hit(4)' }); C(prev, iv); prev = iv;
+  const ac = N('hi', 'colorama', 'hit_acid', { source: 0, frequency: 1.4, speed: 0.4 }, { amount: 'hit(5) * 0.72', phase: 'beat * 0.25' }); C(prev, ac); prev = ac;
   // subject fx
   const side = (type: string, name: string, params: Record<string, unknown>, ex: Record<string, string | string[]>, k: number, mask?: NodeData) => { const n = N('fx', type, name, params, ex); C(prev, n); if (mask) C(mask, n, 1); prev = gate('fx', prev, n, name, `clipfx(${k})`); };
-  side('echo', 'twins', { delay: 0, count: 3, decay: 0.68, scale: 0.98, opacity: 0.62 }, { offset: ['min(kick, 1) * 0.07', 'min(kick, 1) * -0.008'], hueShift: 'min(kick, 1) * 24' }, 1, fg);
+  side('echo', 'twins', { delay: 0, count: 3, decay: 0.68, scale: 0.98, opacity: 0.62 }, { offset: ['groove * 0.07', 'groove * -0.008'], hueShift: 'groove * 24' }, 1, fg);
   side('echo', 'echoes', { count: 4, delay: 3, decay: 0.7, opacity: 0.7, offset: [0.004, 0], hueShift: 10 }, {}, 2, fg);
   side('echo', 'trail', { mode: 1, persistence: 0.9, offset: [0.002, -0.0015], scale: 1.008, hueShift: 7, opacity: 0.75 }, {}, 3, fg);
   const bgm = N('fx', 'datamosh', 'melt_bg', { threshold: 0, block: 0.008, smear: 0.4, chroma: 0.3, amount: 1.15 }, { keyframe: 'clipfx(4) > 0.001 ? (cutpulse > 0.6 ? 1 : 0) : 1', refresh: '0.012 + (cout < 0.45 ? (0.45 - cout) * 0.6 : 0)' }); C(prev, bgm);
   const bgc = N('fx', 'comp', 'melt_bg_subject', { mode: 0 }); C(bgm, bgc, 0); C(prev, bgc, 1); C(fg, bgc, 2);
   prev = gate('fx', prev, bgc, 'melt_bg', 'clipfx(4)');
-  const bgs = N('fx', 'pixelsort', 'sort_bg', { axis: 0, steps: 90, high: 1.2, grain: 2 }, { low: '0.3 - min(kick, 1) * 0.15' }); C(prev, bgs);
+  const bgs = N('fx', 'pixelsort', 'sort_bg', { axis: 0, steps: 90, high: 1.2, grain: 2 }, { low: '0.3 - groove * 0.15' }); C(prev, bgs);
   const bgsk = N('fx', 'comp', 'sort_bg_subject', { mode: 0 }); C(bgs, bgsk, 0); C(prev, bgsk, 1); C(fg, bgsk, 2);
   prev = gate('fx', prev, bgsk, 'sort_bg', 'clipfx(5)');
-  const cutoutMode = o.cutoutMode ?? ((o.overrides.fx || o.style) === 'Glitch' ? DEFAULT_CUTOUT_STYLE : -1);
+  const cutoutMode = K.cutout;
   if (cutoutMode >= 0) {
     side('cutoutEdge', 'cutout_edge', { mode: cutoutMode, delay: 4 },
-      { amount: 'clipfx(6) > 0.001 ? 0.88 + min(kick, 1) * 0.48 : 0', restart: 'cutpulse > 0.52 ? 1 : 0' }, 6, fgRaw);
+      { amount: 'clipfx(6) > 0.001 ? 0.88 + groove * 0.48 : 0', restart: 'cutpulse > 0.52 ? 1 : 0' }, 6, fgRaw);
   } else {
-    side('subjectfx', 'shadow', { shadow: 0.55, soft: 0.03, shadowOffset: [0.016, 0.02], tear: 0.7, paper: 0.003, bgDim: 0.25 }, { lift: '1.08 + min(kick, 1) * 0.1' }, 6, fgRaw);
+    side('subjectfx', 'shadow', { shadow: 0.55, soft: 0.03, shadowOffset: [0.016, 0.02], tear: 0.7, paper: 0.003, bgDim: 0.25 }, { lift: '1.08 + groove * 0.1' }, 6, fgRaw);
   }
-  side('echo', 'duplicates', { delay: 0, count: 4, decay: 0.7, scale: 0.97, opacity: 0.72, hueShift: 18 }, { offset: ['min(kick, 1) * 0.055', 'min(kick, 1) * 0.012'], rotate: 'min(kick, 1) * 5' }, 7, fg);
-  const st = N('fx', 'starglow', 'practicals', { threshold: 0.82, points: 1, len: 0.07, samples: 32, colorMode: 2, srcColor: 0.7, intensity: 0.4 - sty.clean * 0.2 }); C(prev, st); prev = st;
+  side('echo', 'duplicates', { delay: 0, count: 4, decay: 0.7, scale: 0.97, opacity: 0.72, hueShift: 18 }, { offset: ['groove * 0.055', 'groove * 0.012'], rotate: 'groove * 5' }, 7, fg);
+  const st = N('fx', 'starglow', 'practicals', { threshold: 0.82, points: 1, len: 0.07, samples: 32, colorMode: 2, srcColor: 0.7, intensity: 0.2 + K.leak * 0.2 }); C(prev, st); prev = st;
   // light & film
   const sig = (name: string, keys: { t: number; v: number; ease?: 'lin' | 'hold' | 'smooth' | 'in' | 'out' }[]) => { const n = N('lf', 'sigconst', name); project.patchParam(n.id, 'value', s => { s.keys = [keys]; }); return n; };
   sig('rise', [{ t: 0, v: 0 }, ...rises.flatMap(([a, b]) => [{ t: a, v: 0, ease: 'in' as const }, { t: b - 0.02, v: 1, ease: 'hold' as const }, { t: b, v: 0 }])]);
   sig('letterbox_amount', [{ t: 0, v: 0 }, ...lowSections.flatMap(([a, b]) => [{ t: a, v: 0, ease: 'smooth' as const }, { t: a + 1.2, v: 1 }, { t: b - 0.02, v: 1, ease: 'hold' as const }, { t: b, v: 0 }])]);
   const then = (type: string, name: string, params: Record<string, unknown> = {}, ex: Record<string, string | string[]> = {}) => { const n = N('lf', type, name, params, ex); C(prev, n); prev = n; return n; };
-  const lk = N('lf', 'lightleak', 'leak', { coverage: 0.3, softness: 0.7, speed: 0.1, saturation: 0.8, flicker: 0.1 }, { intensity: '0.25 + min(kick, 1) * 0.2' });
-  const lm = N('lf', 'comp', 'leak_mix', { mode: 2 }, { opacity:  `${0.07 - sty.clean * 0.03} + min(kick, 1) * ${0.07 * (1 - sty.clean)}` }); C(prev, lm, 0); C(lk, lm, 1); prev = lm;
-  then('transform', 'punch', { edge: 3 }, { scale: `1 + ${o.punch} * (min(kick, 1) * (energy > 0.72 ? 0.018 : 0.008) + rise * 0.07)` });
-  then('radialblur', 'rise_blur', { samples: 24 }, { amount: 'rise * rise * 0.08 + cutpulse * 0.02' });
-  then('rgbshift', 'split', { jitter: 0.0008 * o.split }, { amount: `${o.split} * (min(kick, 1) * (energy > 0.72 ? 0.0035 : 0.0015) + cutpulse * 0.003 + mosh(0) * 0.002)`, angle: 'beat * 45' });
+  const lk = N('lf', 'lightleak', 'leak', { coverage: 0.3, softness: 0.7, speed: 0.1, saturation: 0.8, flicker: 0.1 }, { intensity: '0.25 + flow * 0.25' });
+  const lm = N('lf', 'comp', 'leak_mix', { mode: 2 }, { opacity: `${(0.04 + K.leak * 0.03).toFixed(3)} + groove * ${(0.07 * K.leak).toFixed(3)}` }); C(prev, lm, 0); C(lk, lm, 1); prev = lm;
+  // the camera: it breathes with the loudness, floats a little, and settles into each cut with a touch of blur, so
+  // the picture moves with the music instead of twitching on every kick. Shots shorter than a beat are left alone.
+  const land = '((cin + cout) > 0.55 ? exp(-max(0, cin) / 0.2) : 0)';
+  then('transform', 'punch', { edge: 3 }, {
+    scale: `1 + ${K.punch} * (0.012 + flow * 0.022 + groove * (energy > 0.72 ? 0.005 : 0.002) + ${land} * 0.04 + rise * 0.07)`,
+    translate: [`${K.punch} * sin(beat * 0.39) * 0.004`, `${K.punch} * cos(beat * 0.31) * 0.003`],
+    rotate: `${K.punch} * sin(beat * 0.27) * 0.22`,
+  });
+  then('radialblur', 'rise_blur', { samples: 24 }, { amount: `rise * rise * 0.08 + ${K.punch} * ${land} * 0.022` });
+  then('rgbshift', 'split', { jitter: 0.0008 * K.split }, { amount: `${K.split} * (groove * (energy > 0.72 ? 0.0022 : 0.001) + flow * 0.0008 + cutpulse * 0.002 + mosh(0) * 0.002)`, angle: 'beat * 22.5' });
   then('chromab', 'fringe', {}, { amount: '0.0015 + mosh(0) * 0.003' });
-  then('bloom', 'glow', { threshold: 0.7, radius: 0.75 }, { intensity: `${o.glow} * (${sty.glow} + min(kick, 1) * 0.16 + flash * 0.5)` });
-  then('grade', 'grade', { contrast: sty.contrast, saturation: sty.saturation * o.saturation, temperature: sty.warmth + o.warmth, pivot: 0.2 }, { exposure: 'flash * 0.9 + cutpulse * 0.15' });
+  then('bloom', 'glow', { threshold: 0.7, radius: 0.75 }, { intensity: `${K.glow} + ${Math.min(2, K.glow / 0.18).toFixed(2)} * (groove * 0.08 + flow * 0.1 + flash * 0.5)` });
+  then('grade', 'grade', { contrast: K.contrast, saturation: K.saturation, temperature: K.warmth, pivot: 0.2 }, { exposure: 'flash * 0.9 + cutpulse * 0.05 + groove * 0.03' });
   then('halation', 'halation', { threshold: 0.55, strength: 0.8, radius: 0.012 });
   const lb = then('wgsl', 'letterbox', {}, { p1: 'letterbox_amount' });
   project.setParam(lb.id, 'code', 'fn op(uv: vec2f) -> vec4f {\n  let c = textureSampleLevel(a, smp, uv, 0.0);\n  let h = u.p1 * 0.115;\n  if (uv.y < h || uv.y > 1.0 - h) { return vec4f(0.0, 0.0, 0.0, 1.0); }\n  return c;\n}', false);
-  then('vhs', 'tape', { speed: 0.6, chromaShift: 0.003, chromaBleed: 0.01, noise: 0.03, jitter: 0.0008, wobble: 0.0015, tracking: 0.15, headSwitch: 0.25 }, { intensity: `${o.tape} * (${sty.tape} + mosh(0) * 0.3 + cutpulse * 0.2)` });
-  then('grain', 'grain', { amount: 0.065 });
-  then('vignette', 'vignette', { amount: 0.36 });
+  then('vhs', 'tape', { speed: 0.6, chromaShift: 0.003, chromaBleed: 0.01, noise: 0.03, jitter: 0.0008, wobble: 0.0015, tracking: 0.15, headSwitch: 0.25 }, { intensity: `${K.tape} + ${Math.min(1.5, K.tape * 2).toFixed(2)} * (mosh(0) * 0.3 + cutpulse * 0.2)` });
+  then('grain', 'grain', { amount: K.grain });
+  then('vignette', 'vignette', { amount: K.vignette });
   const out = N('io', 'out', 'out1'); C(prev, out); project.setDisplay(out.id);
+  if (!groups) return;
   const G = (key: string, name: string, note: string, exposed: [string, string, string][]) => { const vid = makeGroup(made[key], name, exposed.map(([node, param, label]) => ({ node, param, label }))); project.tx(d => { const g = d.groups?.find(q => 'g:' + q.id === vid); if (g) g.note = note; }); };
   G('dm', 'Depth & Mattes', 'Finds the subject by depth and tracks the scene. The matte drives the subject effects; the tracked grid keeps projected footage glued to the walls.', [['subject_matte', 'low', 'Subject cut-off'], ['subject_matte', 'feather', 'Matte softness'], ['subject_edge', 'amount', 'Ragged edge'], ['uv', 'parallax', 'Projection depth']]);
   G('bl', 'Blends', 'Combines a shot with the Second picture track. Choose the blend per clip: right-click a clip in the timeline.', [['spirit', 'opacity', 'Spirit strength'], ['double', 'opacity', 'Double exposure'], ['second_projected', 'shade', 'Projection shading'], ['cutout', 'paper', 'Torn paper rim']]);
   G('tr', 'Transitions', 'Datamosh transitions between clips. Choose the kind and length per clip: right-click a clip.', [['mosh_carry', 'amount', 'Carry strength'], ['mosh_bloom', 'amount', 'Bloom strength'], ['mosh_ghost', 'residual', 'Ghost burn'], ['mosh_cross', 'amount', 'Cross strength']]);
+  G('ti', 'Titles', 'Draws the titles on the timeline text row. Double-click a title there to retype it; drag it to move it.', [['title', 'size', 'Size'], ['title', 'pos', 'Position'], ['title', 'face', 'Typeface'], ['title', 'tracking', 'Letter spacing'], ['title_split', 'jitter', 'Colour tear']]);
+  G('hi', 'Colour Hits', 'Looks that snap on for one clip: hue cycle, solarize, posterize, invert, acid. Choose per clip: right-click a clip.', [['hit_poster', 'steps', 'Poster colours'], ['hit_acid', 'frequency', 'Acid bands']]);
   G('fx', 'Subject FX', 'Effects on the person or objects in each shot, chosen per clip. They fade in and out with the shot.', [['twins', 'opacity', 'Twins'], ['echoes', 'opacity', 'Echoes'], ['trail', 'persistence', 'Trail length'], ['duplicates', 'opacity', 'Duplicates'], ['practicals', 'intensity', 'Lamp glints']]);
   G('lf', 'Light & Film', 'Camera punch, glow, grade and film texture over the whole edit.', [['grade', 'contrast', 'Contrast'], ['grade', 'saturation', 'Saturation'], ['glow', 'threshold', 'Glow threshold'], ['tape', 'chromaBleed', 'Tape bleed'], ['grain', 'amount', 'Grain'], ['vignette', 'amount', 'Vignette']]);
   for (const g of project.doc.groups ?? []) tidy(g.id);
@@ -310,34 +458,66 @@ function buildNetwork(o: EditOptions, rises: [number, number][], lowSections: [n
 }
 
 // ---------------- entry point ----------------
-export async function autoEdit(o: EditOptions, onStage: (s: string) => void): Promise<{ ok: boolean; text: string }> {
+export interface EditResult { ok: boolean; text: string }
+/** Start and end of what gets cut: the marked region, else the song, else the footage on the timeline. */
+export function editRange(doc: Doc, R: Recipe, songLen: number | null, songStart = 0): [number, number] {
+  if (R.regionOnly && doc.region) return doc.region;
+  if (songLen != null) return [songStart, songStart + songLen];
+  let end = 0; for (const c of doc.tracks[0]?.clips ?? []) end = Math.max(end, c.start + c.dur);
+  return [0, end || doc.settings.duration];
+}
+/** Writes a plan's clips and titles into a project, leaving its effects network alone. */
+export function writePlan(P: Project, R: Recipe, p: Plan, pool: { path: string; name: string; dur: number }[]) {
+  P.tx(d => {
+    d.pool = pool;
+    const keep = R.cut === 'keep', rest = keep ? d.tracks.slice(2) : [];
+    d.tracks = [{ id: d.tracks[0]?.id ?? uid('t'), name: keep ? d.tracks[0]?.name ?? 'Shots' : 'Shots', clips: p.main }, { id: d.tracks[1]?.id ?? uid('t'), name: keep ? d.tracks[1]?.name ?? 'Second picture' : 'Second picture', clips: p.second }, ...rest];
+    d.titles = p.titles;
+    if (p.end > d.settings.duration) d.settings.duration = Math.ceil(p.end);
+    if (!keep) d.region = [p.start, p.end];
+  });
+}
+/** Writes a plan into a project: the two picture tracks, the titles and the effects network. */
+export function applyPlan(P: Project, R: Recipe, p: Plan, pool: { path: string; name: string; dur: number }[], groups = true) {
+  const secs = P.doc.sections;
+  const low = secs.map((s, i) => [s, secs[i + 1]?.t ?? p.end] as const).filter(([s]) => s.level < 0.4 && s.t > p.start + 1).map(([s, e]) => [s.t, e] as [number, number]);
+  const extra = R.cut === 'keep' ? Math.max(0, P.doc.tracks.length - 2) : 0;
+  P.batch(() => { writePlan(P, R, p, pool); buildNetwork(P, R, p.rises, low, extra, groups); });
+}
+
+/** `lend` is footage to cut from when the project has none of its own yet (the lab's sample clips). */
+/** Makes sure the project knows where its song hits (per sixteenth), on the tempo and downbeat it has now. */
+export function ensureAccents() {
+  const song = musicTrack(), d = project.doc;
+  if (!song) return;
+  const A = (d as any).accents as { t0: number; bpm: number } | undefined, t0 = d.settings.offset ?? 0;
+  if (A && Math.abs(A.bpm - d.settings.bpm) < 0.01 && Math.abs(A.t0 - t0) < 0.002) return;
+  const v = engine.audio.accentMap(song.id, d.settings.bpm, t0 - song.start);
+  if (v) project.tx(dd => { (dd as any).accents = { t0, bpm: dd.settings.bpm, v }; });
+}
+
+export async function autoEdit(R: Recipe, onStage: (s: string) => void, lend?: { path: string; name: string; dur: number }[]): Promise<EditResult> {
   const doc = project.doc;
   const song = musicTrack();
-  if (!song) return { ok: false, text: 'Import a song first: Auto Edit cuts your footage to the music.' };
-  const pool = footagePool(doc);
+  const keep = R.cut === 'keep';
+  if (!song && !keep) return { ok: false, text: 'Import a song first: the auto cut follows the music. Or choose Keep my cut to dress the clips already on the timeline.' };
+  let pool = footagePool(doc);
+  if (!pool.length && lend?.length && !keep) pool = lend;
   if (!pool.length) return { ok: false, text: 'Import some footage first: one long video works, several clips give more variety.' };
-  if (!doc.sections.length) analyzeSong();
+  if (keep && !(doc.tracks[0]?.clips.length)) return { ok: false, text: 'Keep my cut needs clips on the first video layer. Cut them together on the timeline first, or switch to Auto cut.' };
+  if (song && !doc.sections.length) analyzeSong();
+  ensureAccents();
   onStage('Measuring motion in your footage…');
   const sources = await measure(pool, onStage);
-  onStage('Cutting to the beat…');
-  const songLen = engine.audio.tracks.get(song.id)?.buffer.duration ?? doc.settings.duration;
-  const region = o.regionOnly && doc.region ? doc.region : null;
-  const start = region ? region[0] : song.start, end = region ? region[1] : song.start + songLen;
-  const p = plan(project.doc, sources, o, start, end);
-  if (!p.main.length) return { ok: false, text: 'Your clips are too short for the shot lengths this pace needs. Try a faster pace.' };
-  const secs = project.doc.sections;
-  const low = secs.map((s, i) => [s, secs[i + 1]?.t ?? end] as const).filter(([s]) => s.level < 0.4 && s.t > start + 1).map(([s, e]) => [s.t, e] as [number, number]);
-  project.batch(() => {
-    project.tx(d => {
-      d.pool = pool;
-      d.tracks = [{ id: uid('t'), name: 'Shots', clips: p.main }, { id: uid('t'), name: 'Second picture', clips: p.second }];
-      if (end > d.settings.duration) d.settings.duration = Math.ceil(end);
-      d.region = [p.start, p.end];
-    });
-    buildNetwork(o, p.rises, low);
-  });
+  onStage(keep ? 'Dressing your cut…' : 'Cutting to the beat…');
+  const songLen = song ? engine.audio.tracks.get(song.id)?.buffer.duration ?? doc.settings.duration : null;
+  const [start, end] = editRange(project.doc, R, songLen, song?.start ?? 0);
+  const p = keep ? planKeep(project.doc, sources, R, start, end) : plan(project.doc, sources, R, start, end);
+  if (!p.main.length) return { ok: false, text: 'Your clips are too short for these shot lengths. Try shorter shots.' };
+  applyPlan(project, R, p, pool);
   engine.restart();
   ui.set({ sel: [], groupView: null, bottomTab: 'timeline' });
-  const withFx = p.main.filter(c => c.fx).length, moshes = p.main.filter(c => c.trans && c.trans < 5).length, blends = p.main.filter(c => c.blend).length;
-  return { ok: true, text: `${p.main.length} shots from ${(n => n === 1 ? 'your video' : `${n} videos`)(new Set(p.main.map(c => c.path)).size)} · ${withFx} with effects · ${moshes} moshes · ${blends} blends. Right-click any clip to change it; Re-roll for a different cut.` };
+  const inR = p.main.filter(c => c.start < end && c.start + c.dur > start);
+  const withFx = inR.filter(c => c.fx).length, moshes = inR.filter(c => c.trans && c.trans !== 5).length, blends = inR.filter(c => c.blend).length, hits = inR.filter(c => c.hit).length;
+  return { ok: true, text: `${keep ? 'Your cut, dressed' : `${p.main.length} shots from ${(n => n === 1 ? 'your video' : `${n} videos`)(new Set(p.main.map(c => c.path)).size)}`} · ${withFx} effects · ${moshes} moshes · ${blends} blends · ${hits} colour hits${p.titles.length ? ` · ${p.titles.length} titles` : ''}. Right-click any clip to change it.` };
 }

@@ -349,7 +349,7 @@ export class Engine {
       case 'dt': return i.dt;
       case 'w': return this.project.doc.settings.width;
       case 'h': return this.project.doc.settings.height;
-      case 'level': case 'bass': case 'lowmid': case 'mid': case 'high': case 'air': case 'kick': case 'onset': return a[name];
+      case 'level': case 'bass': case 'lowmid': case 'mid': case 'high': case 'air': case 'kick': case 'onset': case 'groove': case 'flow': return a[name];
     }
     const sv = this.shapers.values.get(name);
     if (sv !== undefined) return sv;

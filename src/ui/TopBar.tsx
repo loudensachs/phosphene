@@ -9,7 +9,7 @@ import { copySel, deleteSel, frameAll, pasteClip } from './Graph';
 import { autoDesign, STYLES, type Style } from './autodesign';
 import { autoFrame, autoFrameEnabled, autoFrameProgress, toggleAutoFrame } from './reframe';
 import { footagePool } from './autoedit';
-import { AutoEditDialog } from './AutoEditDialog';
+import { StyleLab } from './StyleLab';
 import { ResolutionDialog } from './ResolutionDialog';
 
 const lastStyle: { v: Style } = { v: 'Psychedelic' };
@@ -157,8 +157,8 @@ export function Toolbar({ onExport }: { onExport(): void }) {
         }}><Icon n="plus" />Operator</button>
         <button className="tool" title="Analyse the song and generate a unique effect chain in a chosen style"
           onClick={e => { const r = e.currentTarget.getBoundingClientRect(); setAdMenu({ x: r.left, y: r.bottom + 3 }); }}><Icon n="bolt" />Auto Design</button>
-        <button className="tool" title="Cut your clips to the song automatically, with transitions and effects" onClick={() => setAutoEdit(true)}><Icon n="cut" />Auto Edit</button>
-        {autoEditOpen && <AutoEditDialog onClose={() => setAutoEdit(false)} />}
+        <button className="tool" title="Style Lab: build an edit style by eye on live footage, then let it cut your clips to the song or dress the cut you made" onClick={() => setAutoEdit(true)}><Icon n="sparkle" />Style Lab</button>
+        {autoEditOpen && <StyleLab onClose={() => setAutoEdit(false)} />}
         <AssistButton />
         {adMenu && <CtxMenu x={adMenu.x} y={adMenu.y} onClose={() => setAdMenu(null)} items={[
           ...STYLES.map(st => ({ label: st, run: () => { lastStyle.v = st; autoDesign(st); } })),

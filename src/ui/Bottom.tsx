@@ -1,12 +1,12 @@
 // Bottom pane: clip timeline (video layers, audio, ruler, playhead) and the Shaper modulation editor.
 import { useEffect, useRef, useState } from 'react';
 import { keyHint } from './host';
-import type { Clip, ShaperData, ShaperPoint } from '../nerve/types';
+import type { Clip, ShaperData, ShaperPoint, Title } from '../nerve/types';
 import { shapeAt } from '../nerve/shaper';
 import { uid } from '../nerve/project';
 import { engine, project, ui, useDoc, useUI } from './state';
 import { CtxMenu, Num, Seg, Toggle, type CtxItem } from './Fields';
-import { CLIP_BLENDS, CLIP_EFFECTS, CLIP_EFFECT_HELP, CUSTOM_SLOTS, TRANSITIONS, slotEffect } from '../nerve/clipfx';
+import { CLIP_BLENDS, CLIP_EFFECTS, CLIP_EFFECT_HELP, CLIP_HITS, CUSTOM_SLOTS, TRANSITIONS, slotEffect } from '../nerve/clipfx';
 import { DRAG_TYPE } from './Mod';
 import { Icon } from './Icon';
 import { addShaper, importMedia, removeAudio, removeMidi } from './actions';
@@ -19,6 +19,30 @@ import { motionKeyTimes } from '../nerve/motion';
 // timeline view + selection live outside React so the canvas loop reads them without re-rendering
 const tlSubs = new Set<() => void>();
 const tlEmit = () => tlSubs.forEach(f => f());
+
+/** The selected title on the text row, if any. */
+let selTitle: string | null = null;
+/** Adds a title at the playhead. The first one also adds the Text operator that draws the row, just before the output. */
+export function addTitle() {
+  const d0 = project.doc, beat = 60 / d0.settings.bpm, t = engine.time;
+  const id = uid('tu');
+  project.batch(() => {
+    project.tx(d => { (d.titles ??= []).push({ id, text: 'TITLE', start: +t.toFixed(4), dur: +Math.max(1, beat * 4).toFixed(4) }); });
+    if (!project.doc.nodes.some(n => n.type === 'text' && n.params.timeline?.v)) {
+      const out = project.doc.nodes.find(n => n.type === 'out'), feed = out && project.doc.conns.find(c => c.to === out.id && c.slot === 0);
+      const n = project.addNode('text', (out?.x ?? 400) - 160, out?.y ?? 200);
+      if (n) {
+        project.rename(n.id, 'title');
+        project.setParam(n.id, 'timeline', true, false); project.setParam(n.id, 'size', 0.07, false); project.setParam(n.id, 'face', 4, false); project.setParam(n.id, 'style', 0, false);
+        if (out && feed) { project.connect(feed.from, n.id, 0); project.connect(n.id, out.id, 0); }
+      }
+    }
+  });
+  selTitle = id; tv.sel = null; tlEmit();
+  ui.set({ status: 'Title added at the playhead. Double-click it to type; drag its ends to set how long it shows.' });
+  return id;
+}
+function patchTitle(id: string, fn: (t: Title) => void, key?: string) { project.tx(d => { const t = d.titles?.find(q => q.id === id); if (t) fn(t); }, key); }
 
 function findClip(id: string | null): { clip: Clip; ti: number } | null {
   if (!id) return null;
@@ -77,6 +101,7 @@ export function Bottom() {
             {keyed > nLanes && <button className="btn sm" onClick={showKeyedLanes} title="Show every automated parameter as a curve lane"><Icon n="curve" size={12} />Show automation ({keyed - nLanes})</button>}
             <button className="btn sm" onClick={importMedia} title="Import clips or audio (⌘I)"><Icon n="import" size={12} />Import</button>
             <button className="btn sm" onClick={() => project.tx(d => { d.tracks.push({ id: uid('t'), name: `V${d.tracks.length + 1}`, clips: [] }); })} title="Add a video layer"><Icon n="layers" size={12} />Add layer</button>
+            <button className="btn sm" onClick={() => addTitle()} title="Add a title at the playhead. Titles get their own row; double-click one to type"><Icon n="text" size={12} />Text</button>
             <button className="btn sm" onClick={splitAtPlayhead} title="Split clips at the playhead (S)"><Icon n="cut" size={12} />Split</button>
             <button className="btn sm" onClick={() => { tv.fit = true; }} title="Fit the whole timeline (F)"><Icon n="frame" size={12} /></button>
             <span style={{ width: 92, display: 'flex' }} title="Project length"><Num axis="Length" value={doc.settings.duration} min={1} max={3600} step={1} unit="s" onChange={v => project.tx(d => { d.settings.duration = Math.max(1, v); }, 'dur')} onCommit={() => project.commit()} /></span>
@@ -91,10 +116,10 @@ export function Bottom() {
 // ---------------- timeline ----------------
 const RULER = 26, ROW = 42;
 const peakCache = new Map<string, Float32Array>();
-type Row = { k: 'v'; i: number } | { k: 'a'; i: number } | { k: 'm'; i: number };
+type Row = { k: 'v'; i: number } | { k: 'a'; i: number } | { k: 'm'; i: number } | { k: 'x'; i: number };
 const rows = (): Row[] => {
   const d = project.doc;
-  return [...d.tracks.map((_, i) => ({ k: 'v' as const, i })).reverse(), ...d.audio.map((_, i) => ({ k: 'a' as const, i })), ...d.midi.map((_, i) => ({ k: 'm' as const, i }))];
+  return [...(d.titles?.length ? [{ k: 'x' as const, i: 0 }] : []), ...d.tracks.map((_, i) => ({ k: 'v' as const, i })).reverse(), ...d.audio.map((_, i) => ({ k: 'a' as const, i })), ...d.midi.map((_, i) => ({ k: 'm' as const, i }))];
 };
 const tcShort = (t: number) => { const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s < 10 ? '0' : ''}${s.toFixed(s % 1 ? 1 : 0)}`; };
 
@@ -113,6 +138,8 @@ function clipMenu(id: string): CtxItem[] {
       run: () => { set(c => { c.fx = i; }, `effect ${who ?? n}`); if (custom && !who) ui.set({ status: `${n} is empty: right-click an operator in the network and choose Use as Clip Effect → ${n}. This clip will use it.` }); },
     });
   });
+  items.push({ sep: true, label: '' }, { label: 'COLOUR HIT', disabled: true });
+  CLIP_HITS.forEach((n, i) => items.push({ label: n, hint: (cl.hit ?? 0) === i ? '●' : '', run: () => set(c => { c.hit = i; }, `colour hit ${n}`) }));
   items.push({ sep: true, label: '' }, { label: 'BLEND WITH TRACK ABOVE', disabled: true });
   CLIP_BLENDS.forEach((n, i) => items.push({ label: n, hint: (cl.blend ?? 0) === i ? '●' : '', run: () => set(c => { c.blend = i; }, `blend ${n}`) }));
   items.push({ sep: true, label: '' }, { label: 'TRANSITION IN', disabled: true });
@@ -120,13 +147,15 @@ function clipMenu(id: string): CtxItem[] {
   if (((cl.trans ?? 0) >= 1 && (cl.trans ?? 0) <= 4) || (cl.trans ?? 0) >= 6) for (const [n, v] of ((cl.trans ?? 0) <= 4 ? [['Short mosh', 0.25], ['Medium mosh', 0.4], ['Long mosh', 0.7]] : [['Short', 0.35], ['Medium', 0.6], ['Long', 1]]) as [string, number][]) items.push({ label: n, hint: Math.abs((cl.transLen ?? 0.4) - v) < 0.01 ? '●' : '', run: () => set(c => { c.transLen = v; }, n.toLowerCase()) });
   return items;
 }
-const effectTag = (cl: Clip) => [cl.fx ? (CUSTOM_SLOTS.includes(cl.fx) ? slotEffect(project.doc, cl.fx) ?? CLIP_EFFECTS[cl.fx] : CLIP_EFFECTS[cl.fx]) : '', cl.blend ? CLIP_BLENDS[cl.blend] : ''].filter(Boolean).join(' · ');
+const effectTag = (cl: Clip) => [cl.fx ? (CUSTOM_SLOTS.includes(cl.fx) ? slotEffect(project.doc, cl.fx) ?? CLIP_EFFECTS[cl.fx] : CLIP_EFFECTS[cl.fx]) : '', cl.blend ? CLIP_BLENDS[cl.blend] : '', cl.hit ? CLIP_HITS[cl.hit] : ''].filter(Boolean).join(' · ');
 const TRANS_COLOR = ['', '#e6b450', '#59c2c0', '#b58bd6', '#e5604f', '#f2f2f2', '#7bd88f', '#5ab0ff', '#ffffff', '#ff9cd6', '#c792ea', '#3a3a40', '#59c2c0', '#f2b84b', '#e5604f', '#9bd1ff'];
 
 function Timeline({ lanes }: { lanes: number }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; items: CtxItem[] } | null>(null);
   const menuRef = useRef(setMenu); menuRef.current = setMenu;
+  const [typing, setTyping] = useState<{ id: string; x: number; y: number; w: number; text: string } | null>(null);
+  const typeRef = useRef(setTyping); typeRef.current = setTyping;
   useEffect(() => {
     const cv = ref.current!;
     const c = cv.getContext('2d')!;
@@ -134,6 +163,8 @@ function Timeline({ lanes }: { lanes: number }) {
       | { k: 'scrub' }
       | { k: 'move'; id: string; dx: number; ti: number; moved: boolean }
       | { k: 'trimL' | 'trimR'; id: string; orig: Clip }
+      | { k: 'tmove'; id: string; dx: number }
+      | { k: 'ttrimL' | 'ttrimR'; id: string; orig: Title }
       | { k: 'audio'; i: number; dx: number }
       | { k: 'midi'; i: number; dx: number }
       | { k: 'region'; a: number; x0: number; y0: number; cx: number; cy: number; moved: boolean };
@@ -225,7 +256,24 @@ function Timeline({ lanes }: { lanes: number }) {
       const clipRect = (cl: Clip, n: number) => ({ x: X(cl.start), y: RULER - sy + n * ROW + 3, w: Math.max(3, cl.dur * tv.pps), h: ROW - 7 });
       R.forEach((r, n) => {
         const y = RULER - sy + n * ROW;
-        if (r.k === 'v') {
+        if (r.k === 'x') {
+          c.save(); c.beginPath(); c.rect(HEAD, y, w - HEAD, ROW); c.clip();
+          for (const tt of d.titles ?? []) {
+            const qx = X(tt.start), qw = Math.max(3, tt.dur * tv.pps), on = selTitle === tt.id;
+            if (qx > w || qx + qw < HEAD) continue;
+            c.beginPath(); c.roundRect(qx, y + 3, qw, ROW - 7, 4); c.fillStyle = '#5a4a2a'; c.fill();
+            c.fillStyle = '#e6b450'; c.fillRect(qx + 1, y + 4, qw - 2, 2);
+            c.strokeStyle = on ? '#e6b450' : 'rgba(0,0,0,0.85)'; c.lineWidth = on ? 1.6 : 1; c.stroke();
+            if (qw > 20) {
+              c.save(); c.beginPath(); c.rect(qx + 4, y, qw - 8, ROW); c.clip();
+              c.font = '400 13px "Bodoni Moda", "Instrument Serif", serif'; c.fillStyle = '#f6ecd6'; c.fillText(tt.text.replace(/\\n/g, ' / ') || '(empty)', qx + 8, y + 16);
+              c.font = '9px "Fragment Mono", ui-monospace, monospace'; c.fillStyle = 'rgba(255,255,255,0.5)'; c.fillText(`${tt.dur.toFixed(2)}s`, qx + 8, y + 30);
+              c.restore();
+            }
+            if (on) { c.fillStyle = '#e6b450'; c.fillRect(qx, y + 9, 3, ROW - 19); c.fillRect(qx + qw - 3, y + 9, 3, ROW - 19); }
+          }
+          c.restore();
+        } else if (r.k === 'v') {
           const tr = d.tracks[r.i];
           for (const cl of tr.clips) {
             const q = clipRect(cl, n);
@@ -313,6 +361,14 @@ function Timeline({ lanes }: { lanes: number }) {
       c.fillStyle = '#000'; c.fillRect(HEAD - 1, 0, 1, h);
       R.forEach((r, n) => {
         const y = RULER - sy + n * ROW;
+        if (r.k === 'x') {
+          c.fillStyle = '#e6b450'; c.fillRect(0, y, 3, ROW - 1);
+          c.font = '600 11px "Instrument Sans", -apple-system, sans-serif'; c.fillStyle = '#e4e4e8'; c.textAlign = 'left'; c.fillText('Titles', 12, y + 15);
+          c.font = '9.5px "Instrument Sans", -apple-system, sans-serif'; c.fillStyle = '#6a6a72'; c.fillText(`Text · ${d.titles?.length ?? 0}`, 12, y + 29);
+          c.beginPath(); c.roundRect(HEAD - 28, y + 11, 20, 18, 3); c.fillStyle = '#26262a'; c.fill(); c.strokeStyle = 'rgba(0,0,0,0.7)'; c.lineWidth = 1; c.stroke();
+          c.font = '600 11px "Instrument Sans", -apple-system, sans-serif'; c.fillStyle = '#9a9aa3'; c.textAlign = 'center'; c.fillText('+', HEAD - 18, y + 20.5); c.textAlign = 'left';
+          return;
+        }
         const name = r.k === 'v' ? d.tracks[r.i].name : r.k === 'a' ? d.audio[r.i].name : d.midi[r.i].name;
         const mute = r.k === 'v' ? d.tracks[r.i].mute : r.k === 'a' ? d.audio[r.i].mute : d.midi[r.i].mute;
         c.fillStyle = r.k === 'v' ? '#5a9bd8' : r.k === 'a' ? '#6cc08b' : '#b58bd6'; c.fillRect(0, y, 3, ROW - 1);
@@ -387,6 +443,13 @@ function Timeline({ lanes }: { lanes: number }) {
       }
       return { r, cl: null as Clip | null, edge: '' };
     };
+    const hitTitle = (x: number, y: number) => {
+      const r = rows()[Math.floor((y - RULER + sy) / ROW)];
+      if (!r || r.k !== 'x' || y < RULER || x < HEAD) return null;
+      const t = T(x), list = project.doc.titles ?? [];
+      for (let i = list.length - 1; i >= 0; i--) { const tt = list[i]; if (t >= tt.start && t <= tt.start + tt.dur) { const xl = X(tt.start), xr = X(tt.start + tt.dur); return { tt, edge: x - xl < 7 ? 'L' : xr - x < 7 ? 'R' : '' }; } }
+      return null;
+    };
     const seek = (e: MouseEvent) => { if (T(pos(e).x) > project.doc.settings.duration) fitLength(true); const d = project.doc.settings; const t = T(pos(e).x); engine.seek(Math.min(d.duration, Math.max(0, e.shiftKey ? t : Math.round(t * d.fps) / d.fps))); };
 
     const down = (e: PointerEvent) => {
@@ -398,6 +461,7 @@ function Timeline({ lanes }: { lanes: number }) {
       if (x < HEAD) {
         const n = Math.floor((y - RULER + sy) / ROW), r = R[n];
         if (!r || y < RULER) return;
+        if (r.k === 'x') { if (x >= HEAD - 30) addTitle(); return; }
         if (r.k === 'a' && x > HEAD - 78 && x < HEAD - 54) { tv.sel = null; tlEmit(); ui.set({ sel: [], audioFx: project.doc.audio[r.i].id }); return; }
         if (x > HEAD - 54 && x < HEAD - 30) {
           if (r.k === 'v') project.tx(d => { d.tracks[r.i].mute = !d.tracks[r.i].mute; });
@@ -413,6 +477,13 @@ function Timeline({ lanes }: { lanes: number }) {
       }
       cv.setPointerCapture(e.pointerId);
       if (y < RULER) { drag = { k: 'scrub' }; seek(e); return; }
+      const ht = hitTitle(x, y);
+      if (ht) {
+        selTitle = ht.tt.id; tv.sel = null; tlEmit(); project.commit();
+        drag = ht.edge === 'L' ? { k: 'ttrimL', id: ht.tt.id, orig: { ...ht.tt } } : ht.edge === 'R' ? { k: 'ttrimR', id: ht.tt.id, orig: { ...ht.tt } } : { k: 'tmove', id: ht.tt.id, dx: T(x) - ht.tt.start };
+        return;
+      }
+      selTitle = null;
       const h = hitClip(x, y);
       if (h?.cl) {
         tv.sel = h.cl.id; tlEmit(); project.commit(); if (ui.get().sel.length || ui.get().audioFx) ui.set({ sel: [], audioFx: null });
@@ -428,7 +499,7 @@ function Timeline({ lanes }: { lanes: number }) {
     };
     const move = (e: PointerEvent) => {
       const { x, y } = pos(e);
-      if (!drag) { const h = y > RULER ? hitClip(x, y) : null; hoverEdge = !!h?.edge; cv.style.cursor = hoverEdge ? 'ew-resize' : 'default'; return; }
+      if (!drag) { const h = y > RULER ? hitTitle(x, y) ?? hitClip(x, y) : null; hoverEdge = !!h?.edge; cv.style.cursor = hoverEdge ? 'ew-resize' : 'default'; return; }
       const d = drag;
       if (d.k === 'region') {
         if (!d.moved && Math.abs(x - d.x0) < 4) return;
@@ -459,6 +530,15 @@ function Timeline({ lanes }: { lanes: number }) {
         let end = Math.max(o.start + 0.04, snapT(T(x), e, d.id));
         if (o.kind === 'video' && !o.loop) end = Math.min(end, o.start + (o.srcDur - o.in) / o.speed);
         patchClip(d.id, cl => { cl.dur = end - o.start; }, `cliptrim:${d.id}`);
+      } else if (d.k === 'tmove') {
+        const st = snapT(Math.max(0, T(x) - d.dx), e);
+        patchTitle(d.id, tt => { tt.start = st; }, `titlemove:${d.id}`);
+      } else if (d.k === 'ttrimL') {
+        const end = d.orig.start + d.orig.dur, st = Math.min(end - 0.08, snapT(Math.max(0, T(x)), e));
+        patchTitle(d.id, tt => { tt.start = st; tt.dur = end - st; }, `titletrim:${d.id}`);
+      } else if (d.k === 'ttrimR') {
+        const end = Math.max(d.orig.start + 0.08, snapT(T(x), e));
+        patchTitle(d.id, tt => { tt.dur = end - d.orig.start; }, `titletrim:${d.id}`);
       } else if (d.k === 'midi') {
         const st = snapT(Math.max(0, T(x) - d.dx), e);
         project.tx(doc => { doc.midi[d.i].start = st; }, `midmove:${d.i}`);
@@ -482,23 +562,35 @@ function Timeline({ lanes }: { lanes: number }) {
     };
     const key = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey) return;
-      if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteClip(); }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selTitle) { e.preventDefault(); const id = selTitle; selTitle = null; project.tx(d => { d.titles = (d.titles ?? []).filter(q => q.id !== id); }); project.commit(); }
+      else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteClip(); }
       else if (e.key === 's') splitAtPlayhead();
       else if (e.key === 'f') tv.fit = true;
       else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { const f = project.doc.settings.fps; engine.seek(Math.max(0, engine.time + (e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1) / f)); }
     };
+    const dbl = (e: MouseEvent) => {
+      const { x, y } = pos(e), ht = hitTitle(x, y);
+      if (!ht) return;
+      const n = rows().findIndex(q => q.k === 'x');
+      typeRef.current({ id: ht.tt.id, x: Math.max(HEAD, X(ht.tt.start)), y: RULER - sy + n * ROW + 3, w: Math.max(160, ht.tt.dur * tv.pps), text: ht.tt.text });
+    };
+    cv.addEventListener('dblclick', dbl);
     cv.addEventListener('pointerdown', down); cv.addEventListener('pointermove', move); cv.addEventListener('pointerup', up);
     const noMenu = (e: Event) => e.preventDefault();
     cv.addEventListener('contextmenu', noMenu);
     cv.addEventListener('wheel', wheel, { passive: false }); cv.addEventListener('keydown', key);
-    return () => { off(); cv.removeEventListener('contextmenu', noMenu); cv.removeEventListener('pointerdown', down); cv.removeEventListener('pointermove', move); cv.removeEventListener('pointerup', up); cv.removeEventListener('wheel', wheel); cv.removeEventListener('keydown', key); };
+    return () => { off(); cv.removeEventListener('dblclick', dbl); cv.removeEventListener('contextmenu', noMenu); cv.removeEventListener('pointerdown', down); cv.removeEventListener('pointermove', move); cv.removeEventListener('pointerup', up); cv.removeEventListener('wheel', wheel); cv.removeEventListener('keydown', key); };
   }, []);
   // with lanes open the clip tracks keep their natural height and the curves take the rest
-  const nRows = project.doc.tracks.length + project.doc.audio.length + project.doc.midi.length;
+  const nRows = project.doc.tracks.length + project.doc.audio.length + project.doc.midi.length + (project.doc.titles?.length ? 1 : 0);
   return (
     <div className="tl-wrap">
       <div className="tl" style={lanes ? { flex: 'none', height: Math.min(RULER + Math.max(1, nRows) * ROW + 2, 190) } : undefined}><canvas ref={ref} tabIndex={0} /></div>
       {lanes > 0 && <LaneArea />}
+      {typing && <input className="tl-type" autoFocus defaultValue={typing.text} style={{ left: typing.x, top: typing.y, width: Math.min(typing.w, 420) }}
+        onFocus={e => e.currentTarget.select()}
+        onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); else if (e.key === 'Escape') setTyping(null); e.stopPropagation(); }}
+        onBlur={e => { const v = e.currentTarget.value; patchTitle(typing.id, tt => { tt.text = v; }); project.commit(); setTyping(null); }} />}
       {menu && <CtxMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
     </div>
   );

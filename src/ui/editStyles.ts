@@ -87,3 +87,7 @@ export function resolveStyle(o:EditOptions):Profile {
     saturation:mean('look','saturation'),warmth:mean('look','warmth'),
   };
 }
+
+/** Every style profile by name, for the Style Lab's recipe conversion. */
+export const PROFILES: Record<string, Profile> = profiles;
+export type { Profile };

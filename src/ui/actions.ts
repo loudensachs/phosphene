@@ -333,7 +333,7 @@ export function analyzeSong() {
   const a = musicTrack();
   const r = a && engine.audio.analyzeSong(a.id);
   if (!r) { ui.set({ status: 'Add a music track first.' }); return; }
-  project.tx(d => { d.settings.bpm = r.bpm; d.settings.offset = +(a.start + r.offset).toFixed(4); d.sections = r.sections.map(s => ({ ...s, t: +(s.t + a.start).toFixed(3) })); (d as any).profile = r.profile; });
+  project.tx(d => { d.settings.bpm = r.bpm; d.settings.offset = +(a.start + r.offset).toFixed(4); d.sections = r.sections.map(s => ({ ...s, t: +(s.t + a.start).toFixed(3) })); (d as any).profile = r.profile; (d as any).accents = { t0: +(a.start + r.offset).toFixed(4), bpm: r.bpm, v: r.accents }; });
   const alt = r.confidence < 0.12 && r.alt ? ` (could also be ${r.alt}; type it in the tempo field if so)` : '';
   ui.set({ status: `Song analysed: ${r.bpm} BPM${alt}, ${r.sections.length} sections. Expressions: section, energy, drop, secphase.` });
 }

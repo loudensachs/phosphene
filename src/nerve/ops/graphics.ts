@@ -1,5 +1,6 @@
 // Graphics: type set with the app's bundled faces, drawn on the CPU once per change and composited on the GPU.
 import type { OpDef } from '../types';
+import { titleAt } from '../clipfx';
 
 const FACES = ['Instrument Serif', 'Instrument Sans', 'Michroma', 'Fragment Mono', 'Bodoni Moda'];
 const STYLES = ['Regular', 'Italic', 'Bold', 'Black'];
@@ -12,6 +13,7 @@ const text: OpDef = {
   help: 'Sets a line of type in one of the bundled typefaces. Connect a picture to draw over it, or leave it empty for text on transparent. Reveal types the line on letter by letter; drive it with a keyframe or expression.',
   params: [
     { k: 'string', name: 'content', label: 'Text', def: 'MONSTER' },
+    { k: 'bool', name: 'timeline', label: 'Timeline titles', def: false, help: 'Draw the titles placed on the timeline text row instead of the text typed here: each shows for as long as its block.' },
     { k: 'enum', name: 'face', label: 'Typeface', options: FACES, def: 0 },
     { k: 'enum', name: 'style', options: STYLES, def: 1 },
     { k: 'float', name: 'size', def: 0.16, min: 0.01, max: 1, step: 0.001, help: 'Cap height as a fraction of image height.' },
@@ -57,7 +59,9 @@ const text: OpDef = {
     const face = FACES[p.face] ?? FACES[0], style = p.style;
     const px = Math.max(4, p.size * h * 1.42);   // cap height → font size, roughly, for these faces
     const font = `${style === 1 ? 'italic ' : ''}${style === 3 ? '900 ' : style === 2 ? '700 ' : '400 '}${px.toFixed(1)}px "${face}"`;
-    const content = p.upper ? String(p.content ?? '').toUpperCase() : String(p.content ?? '');
+    const live = p.timeline ? titleAt(c.doc, c.time) : null;
+    const raw = p.timeline ? (live?.text ?? '') : String(p.content ?? '');
+    const content = p.upper ? raw.toUpperCase() : raw;
     const shown = Array.from(content).slice(0, Math.round(Array.from(content).length * Math.min(1, Math.max(0, p.reveal)))).join('');
     const key = [w, h, font, shown, p.tracking, p.pos[0], p.pos[1], p.align, p.stretch[0], p.stretch[1], p.leading, p.box, p.boxColor, p.pad, p.color].join('|');
     const glyphs = c.tex('glyphs');

@@ -8,6 +8,8 @@ export const CLIP_EFFECTS = ['None', 'Twins', 'Echoes', 'Trail', 'Melt backgroun
 export const CUSTOM_SLOTS = [8, 9, 10];
 export const CLIP_BLENDS = ['None', 'Spirit', 'Cut-out', 'Melt merge', 'Window', 'Double exposure'] as const;
 export const TRANSITIONS = ['Cut', 'Mosh carry', 'Mosh bloom', 'Mosh ghost', 'Mosh cross', 'Flash', 'Block mosh', 'Flow mosh', 'Echo smear', 'Liquid warp', 'Drip sort', 'Burn', 'Fluid mosh', 'Luma bleed', 'Melt', 'Slice'] as const;
+/** Colour hits: a look that snaps on for the length of a clip. */
+export const CLIP_HITS = ['None', 'Hue cycle', 'Solarize', 'Posterize', 'Invert', 'Acid'] as const;
 export const CLIP_EFFECT_HELP: Record<string, string> = {
   Twins: 'Copies of the subject slide out on the kick.',
   Echoes: 'Delayed copies of the subject follow it.',
@@ -24,6 +26,11 @@ export const CLIP_EFFECT_HELP: Record<string, string> = {
   'Melt merge': 'The clip above bleeds through in blobs that stick to this shot.',
   Window: 'The subject becomes a window onto the clip above.',
   'Double exposure': 'The clip above is laid over this one in light.',
+  'Hue cycle': 'The colours of the shot rotate through the spectrum.',
+  Solarize: 'Bright areas flip to their negative, as in a solarized print.',
+  Posterize: 'The shot is reduced to a few flat, saturated colours.',
+  Invert: 'The shot plays as a negative.',
+  Acid: 'A shifting false-colour map replaces the colours of the shot.',
 };
 
 const FADE_IN = 0.15, FADE_OUT = 0.35, PRE = 0.05, HEAL = 0.45;
@@ -45,11 +52,18 @@ export function clipAtTime(doc: Doc, track: number, t: number): { clip: Clip; pr
 
 const sm = (x: number) => { const v = Math.min(1, Math.max(0, x)); return v * v * (3 - 2 * v); };
 
+/** The title playing at `t`, if any. */
+export function titleAt(doc: Doc, t: number) {
+  for (const x of doc.titles ?? []) if (t >= x.start && t < x.start + x.dur) return x;
+  return null;
+}
+
 /** Value of a clip-aware expression name, or undefined if `name` is not one. */
 export function clipValue(doc: Doc, t: number, name: string): number | undefined {
+  if (name === 'title' || name === 'tin' || name === 'tout') { const x = titleAt(doc, t); return !x ? 0 : name === 'title' ? 1 : name === 'tin' ? t - x.start : x.start + x.dur - t; }
   const call = /^([a-z]+)\(([^)]*)\)$/.exec(name);
   const fn = call ? call[1] : name;
-  if (!['clipfx', 'blend', 'mosh', 'bleed', 'flash', 'cin', 'cout', 'cutpulse', 'clipno'].includes(fn)) return undefined;
+  if (!['clipfx', 'hit', 'blend', 'mosh', 'bleed', 'flash', 'cin', 'cout', 'cutpulse', 'clipno'].includes(fn)) return undefined;
   const args = call ? call[2].split(',').filter(Boolean).map(Number) : [];
   const k = args[0] ?? -1, track = Math.max(1, Math.round(args[1] ?? (fn === 'cin' || fn === 'cout' || fn === 'flash' || fn === 'cutpulse' || fn === 'clipno' ? args[0] ?? 1 : 1)));
   const at = clipAtTime(doc, track, t);
@@ -60,6 +74,7 @@ export function clipValue(doc: Doc, t: number, name: string): number | undefined
     case 'cout': return cout;
     case 'clipno': return doc.tracks[track - 1].clips.indexOf(clip);
     case 'clipfx': return (clip.fx ?? 0) === k && k > 0 ? sm(cin / FADE_IN) * sm(cout / FADE_OUT) : 0;
+    case 'hit': return (clip.hit ?? 0) === k && k > 0 ? Math.min(1, cin / 0.03) * Math.min(1, cout / 0.03) : (clip.hit ?? 0) > 0 && k === 0 ? 1 : 0;
     case 'blend': return (clip.blend ?? 0) === k && k > 0 ? 1 : 0;
     case 'cutpulse': return Math.exp(-Math.max(0, cin) / 0.07);
     case 'flash': return (clip.trans ?? 0) === 5 ? Math.exp(-cin / 0.08) : 0;

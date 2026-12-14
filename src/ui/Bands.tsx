@@ -9,7 +9,7 @@ import { Icon } from './Icon';
 
 const FMIN = 30, FMAX = 16000;
 export const BAND_COLORS = ['#e5604f', '#e6b450', '#6cc08b', '#5a9bd8', '#b58bd6', '#d88aa8', '#59c2c0'];
-const RESERVED = new Set(['t', 'time', 'beat', 'bar', 'frame', 'fps', 'bpm', 'dt', 'w', 'h', 'level', 'bass', 'lowmid', 'mid', 'high', 'air', 'kick', 'onset', 'section', 'energy', 'drop', 'secphase', 'mgate', 'mpitch', 'mcount', 'mtrig', 'drums', 'bassline', 'vocals', 'other']);
+const RESERVED = new Set(['t', 'time', 'beat', 'bar', 'frame', 'fps', 'bpm', 'dt', 'w', 'h', 'level', 'bass', 'lowmid', 'mid', 'high', 'air', 'kick', 'onset', 'groove', 'flow', 'section', 'energy', 'drop', 'secphase', 'mgate', 'mpitch', 'mcount', 'mtrig', 'drums', 'bassline', 'vocals', 'other']);
 export const DEFAULT_BANDS = (): Band[] => [
   { id: uid('b'), name: 'sub', lo: 30, hi: 70, gain: 1.5, floor: 0.2, attack: 0.005, release: 0.14 },
   { id: uid('b'), name: 'punch', lo: 70, hi: 180, gain: 1.5, floor: 0.2, attack: 0.005, release: 0.1 },

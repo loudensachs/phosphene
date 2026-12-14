@@ -135,6 +135,10 @@ export interface AudioFrame {
   kick: number;
   /** Decaying onset envelope across the full band. */
   onset: number;
+  /** Low hits with a soft attack and a slow release. */
+  groove: number;
+  /** Loudness followed over about a bar. */
+  flow: number;
   /** 512 log-spaced magnitudes, 0..1. */
   spectrum: Float32Array;
   /** 512 samples of the current window, -1..1. */
@@ -211,9 +215,13 @@ export interface Clip {
   /** Transition into this clip (index into TRANSITIONS) and its length in seconds. */
   trans?: number;
   transLen?: number;
+  /** Colour hit while this clip plays (index into CLIP_HITS). */
+  hit?: number;
   /** Motion, as in Premiere: position (px offset), scale (%), rotation (°); each may be keyframed in clip-local time. */
   motion?: Partial<Record<'pos' | 'scale' | 'rot', PState>>;
 }
+/** A line of type placed on the timeline; a Text operator set to Timeline titles draws whichever one is playing. */
+export interface Title { id: string; text: string; start: number; dur: number }
 export interface Track { id: string; name: string; clips: Clip[]; mute?: boolean }
 
 export interface AudioTrackData { id: string; name: string; path: string; start: number; gain: number; mute?: boolean; /** The soundtrack of a video clip rather than the song. */ clip?: boolean; /** Audio effects (EQ, filters, compressor, delay, reverb...), the same in playback and export. */ fx?: Partial<import('./audiofx').AudioFx> }
@@ -254,6 +262,8 @@ export interface Doc {
   /** Footage Auto Edit draws from: every source clip, with its length. */
   pool?: { path: string; name: string; dur: number }[];
   bands?: Band[];
+  /** Titles on the timeline's text row. */
+  titles?: Title[];
   /** Overrides Auto-frame without removing the cached subject paths. */
   autoFrameEnabled?: boolean;
   /** Where the subject is in each piece of footage over its own time: a smoothed camera path, uv 0..1, `rate` samples a second. */
