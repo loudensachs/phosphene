@@ -139,6 +139,19 @@ function Timeline({ lanes }: { lanes: number }) {
       | { k: 'region'; a: number; x0: number; y0: number; cx: number; cy: number; moved: boolean };
     let drag: Drag | null = null;
     let hoverEdge = false;
+    /** Vertical scroll of the track rows, in pixels. */
+    let sy = 0;
+    const maxSy = (h: number) => Math.max(0, rows().length * ROW + 6 - (h - RULER));
+    // the project is never shorter than what is on the timeline, so the playhead can reach every clip
+    const fitLength = (force = false) => {
+      if (drag && !force) return;
+      const d = project.doc;
+      let end = 0;
+      for (const t of d.tracks) for (const cl of t.clips) end = Math.max(end, cl.start + cl.dur);
+      // keep the current zoom: lengthening the project should not refit the view
+      if (end > d.settings.duration + 1e-3) { project.tx(doc => { doc.settings.duration = Math.ceil(end); }, 'fitlen'); tv.dur = d.settings.duration; }
+    };
+    fitLength();
     const X = (t: number) => HEAD + (t - tv.t0) * tv.pps;
     const T = (x: number) => tv.t0 + (x - HEAD) / tv.pps;
 
@@ -154,10 +167,11 @@ function Timeline({ lanes }: { lanes: number }) {
       if (engine.playing) { const px = X(engine.time); if (px > w - 40 || px < HEAD) tv.t0 = engine.time - 40 / tv.pps; }
       c.fillStyle = '#0e0e10'; c.fillRect(0, 0, w, h);
       const R = rows();
+      sy = Math.min(Math.max(0, sy), maxSy(h));
 
       // row backgrounds
       R.forEach((r, n) => {
-        const y = RULER + n * ROW;
+        const y = RULER - sy + n * ROW;
         c.fillStyle = n % 2 ? '#111113' : '#131316'; c.fillRect(HEAD, y, w - HEAD, ROW);
         c.fillStyle = '#000'; c.fillRect(0, y + ROW - 1, w, 1);
         if (r.k === 'v' && r.i === 0 && d.audio.length) { c.fillStyle = '#26262a'; c.fillRect(0, y + ROW - 1, w, 2); }
@@ -206,10 +220,11 @@ function Timeline({ lanes }: { lanes: number }) {
       if (engine.recording) { c.fillStyle = 'rgba(229,96,79,0.10)'; c.fillRect(HEAD, RULER, w - HEAD, h - RULER); }
       c.fillStyle = '#000'; c.fillRect(0, RULER - 1, w, 1);
 
-      // clips
-      const clipRect = (cl: Clip, n: number) => ({ x: X(cl.start), y: RULER + n * ROW + 3, w: Math.max(3, cl.dur * tv.pps), h: ROW - 7 });
+      // clips and headers scroll under the ruler
+      c.save(); c.beginPath(); c.rect(0, RULER, w, h - RULER); c.clip();
+      const clipRect = (cl: Clip, n: number) => ({ x: X(cl.start), y: RULER - sy + n * ROW + 3, w: Math.max(3, cl.dur * tv.pps), h: ROW - 7 });
       R.forEach((r, n) => {
-        const y = RULER + n * ROW;
+        const y = RULER - sy + n * ROW;
         if (r.k === 'v') {
           const tr = d.tracks[r.i];
           for (const cl of tr.clips) {
@@ -297,7 +312,7 @@ function Timeline({ lanes }: { lanes: number }) {
       c.fillStyle = '#18181b'; c.fillRect(0, RULER, HEAD, h - RULER);
       c.fillStyle = '#000'; c.fillRect(HEAD - 1, 0, 1, h);
       R.forEach((r, n) => {
-        const y = RULER + n * ROW;
+        const y = RULER - sy + n * ROW;
         const name = r.k === 'v' ? d.tracks[r.i].name : r.k === 'a' ? d.audio[r.i].name : d.midi[r.i].name;
         const mute = r.k === 'v' ? d.tracks[r.i].mute : r.k === 'a' ? d.audio[r.i].mute : d.midi[r.i].mute;
         c.fillStyle = r.k === 'v' ? '#5a9bd8' : r.k === 'a' ? '#6cc08b' : '#b58bd6'; c.fillRect(0, y, 3, ROW - 1);
@@ -316,6 +331,13 @@ function Timeline({ lanes }: { lanes: number }) {
         btn(HEAD - 52, 'M', !!mute, '#e6b450');
         btn(HEAD - 28, '×', false, '#e5604f');
       });
+      c.restore();
+      // scrollbar when the tracks do not fit
+      const ms = maxSy(h);
+      if (ms > 0) {
+        const track = h - RULER - 4, th = Math.max(18, track * (h - RULER) / (h - RULER + ms));
+        c.fillStyle = 'rgba(255,255,255,0.16)'; c.beginPath(); c.roundRect(w - 6, RULER + 2 + (track - th) * (sy / ms), 4, th, 2); c.fill();
+      }
       c.fillStyle = '#18181b'; c.fillRect(0, 0, HEAD - 1, RULER - 1);
       c.font = '9.5px "Instrument Sans", -apple-system, sans-serif'; c.fillStyle = '#6a6a72'; c.textAlign = 'left'; c.fillText('LAYERS', 12, RULER / 2);
       if (!R.length || (!d.audio.length && !d.tracks.some(t => t.clips.length))) {
@@ -356,7 +378,7 @@ function Timeline({ lanes }: { lanes: number }) {
       const f = d.settings.fps; return Math.max(0, Math.round(best * f) / f);
     };
     const hitClip = (x: number, y: number) => {
-      const R = rows(), n = Math.floor((y - RULER) / ROW), r = R[n];
+      const R = rows(), n = Math.floor((y - RULER + sy) / ROW), r = R[n];
       if (!r || y < RULER || x < HEAD) return null;
       const t = T(x);
       if (r.k === 'v') {
@@ -365,7 +387,7 @@ function Timeline({ lanes }: { lanes: number }) {
       }
       return { r, cl: null as Clip | null, edge: '' };
     };
-    const seek = (e: MouseEvent) => { const d = project.doc.settings; const t = T(pos(e).x); engine.seek(Math.min(d.duration, Math.max(0, e.shiftKey ? t : Math.round(t * d.fps) / d.fps))); };
+    const seek = (e: MouseEvent) => { if (T(pos(e).x) > project.doc.settings.duration) fitLength(true); const d = project.doc.settings; const t = T(pos(e).x); engine.seek(Math.min(d.duration, Math.max(0, e.shiftKey ? t : Math.round(t * d.fps) / d.fps))); };
 
     const down = (e: PointerEvent) => {
       cv.focus();
@@ -374,7 +396,7 @@ function Timeline({ lanes }: { lanes: number }) {
       if (e.button === 2) { if (x >= HEAD) { try { cv.setPointerCapture(e.pointerId); } catch { /* synthetic */ } drag = { k: 'region', a: snapT(T(x), e), x0: x, y0: y, cx: e.clientX, cy: e.clientY, moved: false }; } return; }
       if (e.button !== 0) return;
       if (x < HEAD) {
-        const n = Math.floor((y - RULER) / ROW), r = R[n];
+        const n = Math.floor((y - RULER + sy) / ROW), r = R[n];
         if (!r || y < RULER) return;
         if (r.k === 'a' && x > HEAD - 78 && x < HEAD - 54) { tv.sel = null; tlEmit(); ui.set({ sel: [], audioFx: project.doc.audio[r.i].id }); return; }
         if (x > HEAD - 54 && x < HEAD - 30) {
@@ -418,7 +440,7 @@ function Timeline({ lanes }: { lanes: number }) {
       if (d.k === 'scrub') seek(e);
       else if (d.k === 'move') {
         const start = snapT(Math.max(0, T(x) - d.dx), e, d.id);
-        const R = rows(), r = R[Math.floor((y - RULER) / ROW)];
+        const R = rows(), r = R[Math.floor((y - RULER + sy) / ROW)];
         const ti = r && r.k === 'v' ? r.i : d.ti;
         d.moved = true;
         project.tx(doc => {
@@ -445,15 +467,17 @@ function Timeline({ lanes }: { lanes: number }) {
         project.tx(doc => { doc.audio[d.i].start = st; }, `audmove:${d.i}`);
       }
     };
-    const up = () => { const d = drag; drag = null;
+    const up = () => { const d = drag; drag = null; fitLength();
       if (d?.k === 'region' && !d.moved) { const h = hitClip(d.x0, d.y0); if (h?.cl) { tv.sel = h.cl.id; tlEmit(); menuRef.current({ x: d.cx, y: d.cy, items: clipMenu(h.cl.id) }); project.commit(); return; } }
       if (d?.k === 'region') { const r = project.doc.region; if (!d.moved || (r && r[1] - r[0] < 0.05)) { if (r) { project.tx(doc => { doc.region = null; }); ui.set({ status: 'Export region cleared' }); } } else if (r) ui.set({ status: `Export region ${tcShort(r[0])} to ${tcShort(r[1])} (${(r[1] - r[0]).toFixed(1)} s). It is offered in the Export dialog.` }); }
       project.commit(); if (d?.k === 'audio' && engine.playing) { engine.pause(); engine.play(); } };
     const wheel = (e: WheelEvent) => {
       e.preventDefault();
       const { x } = pos(e);
+      const sideways = Math.abs(e.deltaX) > Math.abs(e.deltaY);
       if (e.ctrlKey || e.metaKey) { const t = T(x); tv.pps = Math.min(2000, Math.max(0.5, tv.pps * Math.exp(-e.deltaY * 0.01))); tv.t0 = t - (x - HEAD) / tv.pps; }
-      else tv.t0 += (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) / tv.pps;
+      else if (!sideways && !e.shiftKey && maxSy(cv.clientHeight) > 0) { sy = Math.min(Math.max(0, sy + e.deltaY), maxSy(cv.clientHeight)); return; }
+      else tv.t0 += (sideways ? e.deltaX : e.deltaY) / tv.pps;
       tv.t0 = Math.max(-20 / tv.pps, tv.t0);
     };
     const key = (e: KeyboardEvent) => {

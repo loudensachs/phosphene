@@ -525,3 +525,15 @@ input, textarea { user-select: text; }
 .health-banner > div:nth-child(2) { display: flex; flex-direction: column; gap: 2px; font-size: 11.5px; }
 .health-banner span { color: var(--dim); font-size: 11px; }
 .health-actions { display: flex; gap: 6px; flex: none; }
+
+/* output crop */
+.stage .crop-shade { position: absolute; pointer-events: none; z-index: 3; overflow: visible; }
+.stage .crop-move { position: absolute; cursor: move; z-index: 4; }
+.stage .crop-label { position: absolute; left: 6px; top: 6px; font: 10px var(--mono); color: #e6b450; background: rgba(10,10,12,0.7); padding: 2px 6px; border-radius: 3px; pointer-events: none; }
+.stage .crop-h { position: absolute; z-index: 7; background: #e6b450; border: 1.5px solid #000; box-shadow: 0 0 0 1px rgba(255,255,255,.5); }
+.stage .crop-h:hover { background: #fff; }
+.stage .crop-h-c { width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 2px; }
+.stage .crop-h-e { width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; }
+.stage .crop-bar { position: absolute; left: 50%; top: 3px; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 4px; padding: 4px 6px; background: rgba(14,14,16,0.92); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,.5); white-space: nowrap; }
+.stage .crop-bar .dim { font-size: 10.5px; padding: 0 4px; }
+.stage .crop-sep { width: 1px; align-self: stretch; background: var(--line); margin: 0 2px; }

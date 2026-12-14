@@ -4,6 +4,10 @@ import type { Gpu } from './gpu';
 interface Vid {
   el: HTMLVideoElement; path: string; target: number; used: number; ready: boolean; err: string | null;
   tex: GPUTexture | null; view: GPUTextureView | null;
+  /** When the current seek started (performance.now()), 0 when none is running. */
+  seekAt: number;
+  /** How long seeks on this file take, seconds (smoothed). Playback seeks this far ahead so it lands in time. */
+  lag: number;
 }
 interface Img { bmp: ImageBitmap | null; tex: GPUTexture | null; view: GPUTextureView | null; loading: boolean; err: string | null }
 
@@ -17,6 +21,7 @@ export class MediaEngine {
   private vids = new Map<string, Vid>();
   private imgs = new Map<string, Img>();
   private tick = 0;
+  private seq = 0;
   /** While true (export), `drive` only records targets; `settle` performs exact seeks. */
   exact = false;
 
@@ -32,7 +37,8 @@ export class MediaEngine {
       if (v.used === this.tick) continue;
       if (v.path.startsWith('camera:')) { if (this.tick - v.used > 120) { (v.el.srcObject as MediaStream | null)?.getTracks().forEach(t => t.stop()); v.tex?.destroy(); this.vids.delete(k); } continue; }
       if (!v.el.paused) v.el.pause();
-      if (this.tick - v.used > 600) { v.el.removeAttribute('src'); v.el.load(); v.tex?.destroy(); this.vids.delete(k); }
+      // idle players still hold a streaming connection and a decoder; let them go after a few seconds
+      if (this.tick - v.used > 240) { v.el.removeAttribute('src'); v.el.load(); v.tex?.destroy(); this.vids.delete(k); }
     }
   }
 
@@ -40,13 +46,21 @@ export class MediaEngine {
     let v = this.vids.get(key);
     if (v && v.path !== path) { v.el.pause(); v.tex?.destroy(); this.vids.delete(key); v = undefined; }
     if (!v) {
-      const url = this.resolve(path);
+      let url = this.resolve(path);
       if (!url) return null;
+      // Chromium allows about six open connections per host. Every clip has its own player and each keeps a stream
+      // open, so with one shared media:// host a busy edit runs out and new seeks queue for seconds: the picture
+      // freezes on one frame. A host per player gives each its own pool (the file is named by the path alone).
+      if (url.startsWith('media://')) url = url.replace(/^media:\/\/[^/]*/, `media://p${++this.seq}`);
       const el = document.createElement('video');
       el.muted = true; el.playsInline = true; el.preload = 'auto'; el.crossOrigin = 'anonymous';
-      v = { el, path, target: 0, used: 0, ready: false, err: null, tex: null, view: null };
+      v = { el, path, target: 0, used: 0, ready: false, err: null, tex: null, view: null, seekAt: 0, lag: 0.15 };
       const vv = v;
       el.addEventListener('loadeddata', () => { vv.ready = true; });
+      el.addEventListener('seeked', () => {
+        if (vv.seekAt) vv.lag = Math.min(1, vv.lag * 0.6 + ((performance.now() - vv.seekAt) / 1000) * 0.4);
+        vv.seekAt = 0;
+      });
       el.addEventListener('error', () => { vv.err = el.error?.message || 'Cannot decode this video'; });
       el.src = url;
       this.vids.set(key, v);
@@ -69,11 +83,19 @@ export class MediaEngine {
     if (playing) {
       const r = Math.min(8, Math.max(0.1, rate));
       if (el.playbackRate !== r) el.playbackRate = r;
-      if (el.paused) { el.currentTime = target; void el.play().catch(() => {}); }
-      else if (Math.abs(el.currentTime - target) > 0.18) el.currentTime = target;
+      // Never interrupt a seek in flight: when seeks take longer than the drift allowed (slower decoders, long-GOP or
+      // HEVC files), re-seeking every frame restarts the seek forever and the picture freezes on one frame.
+      // Seek ahead by how long seeks take here, so playback lands where the playhead will be.
+      const ahead = (t: number) => (dur ? Math.min(dur - 0.02, t) : t);
+      if (el.paused) {
+        if (!el.seeking && Math.abs(el.currentTime - target) > 0.05) { v.seekAt = performance.now(); el.currentTime = target; }
+        void el.play().catch(() => {});
+      } else if (!el.seeking && Math.abs(el.currentTime - target) > Math.max(0.25, v.lag * r * 1.5)) {
+        v.seekAt = performance.now(); el.currentTime = ahead(target + v.lag * r);
+      }
     } else {
       if (!el.paused) el.pause();
-      if (!el.seeking && Math.abs(el.currentTime - target) > 0.008) el.currentTime = target;
+      if (!el.seeking && Math.abs(el.currentTime - target) > 0.008) { v.seekAt = performance.now(); el.currentTime = target; }
     }
   }
 
@@ -85,7 +107,7 @@ export class MediaEngine {
     if (!v) {
       const el = document.createElement('video');
       el.muted = true; el.playsInline = true;
-      v = { el, path, target: 0, used: this.tick, ready: false, err: null, tex: null, view: null };
+      v = { el, path, target: 0, used: this.tick, ready: false, err: null, tex: null, view: null, seekAt: 0, lag: 0 };
       const vv = v;
       this.vids.set(key, v);
       (async () => {

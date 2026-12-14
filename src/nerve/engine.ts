@@ -52,7 +52,7 @@ export function evalKeys(keys: Key[], t: number): number {
 
 const VIEW_PASS: PassDecl = {
   inputs: ['src'],
-  fields: [['exposure', 'f32'], ['mode', 'i32'], ['tonemap', 'i32'], ['checker', 'i32'], ['encode', 'i32']],
+  fields: [['exposure', 'f32'], ['mode', 'i32'], ['tonemap', 'i32'], ['checker', 'i32'], ['encode', 'i32'], ['rect', 'vec4f']],
   body: /* wgsl */`
 fn aces(x: vec3f) -> vec3f { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3f(0.0), vec3f(1.0)); }
 fn enc(c: vec3f) -> vec3f {
@@ -60,7 +60,7 @@ fn enc(c: vec3f) -> vec3f {
   return select(hi, lo, c <= vec3f(0.0031308));
 }
 fn op(uv: vec2f) -> vec4f {
-  var c = textureSampleLevel(src, smp, uv, 0.0);
+  var c = textureSampleLevel(src, smp, u.rect.xy + uv * u.rect.zw, 0.0);
   var rgb = c.rgb;
   var a = c.a;
   if (u.mode == 1) { rgb = vec3f(c.r); a = 1.0; }
@@ -84,7 +84,7 @@ fn op(uv: vec2f) -> vec4f {
 }`,
 };
 
-export interface ViewOpts { exposure: number; mode: number; tonemap: boolean }
+export interface ViewOpts { exposure: number; mode: number; tonemap: boolean; /** Show only this part of the picture: [x, y, w, h] in 0..1. */ rect?: [number, number, number, number] }
 
 export class Engine {
   gpu!: Gpu;
@@ -242,6 +242,10 @@ export class Engine {
         if (this.loop) this.restart(); else { this.time = d.settings.duration; this.pause(); }
       }
     }
+    // Backpressure: while the GPU is still working through the last frame, do not queue another. Without it a heavy
+    // network keeps the GPU process saturated, and on Windows (where video decoding shares that process) players
+    // can no longer finish seeking: every cut freezes on one frame. Time still advances; we just drop a frame.
+    if (this.gpuBusy) return;
     const t0 = performance.now();
     if (this.playing) {
       // cook on the project's frame grid, exactly as export does, so feedback and motion effects look the same in both
@@ -253,8 +257,11 @@ export class Engine {
     } else { this.playFrame = -1; this.cookFrame(this.time, 0); }
     this.cookMs += (performance.now() - t0 - this.cookMs) * 0.1;
     for (const f of this.frameSubs) f();
+    this.gpuBusy = true;
+    this.gpu.device.queue.onSubmittedWorkDone().then(() => { this.gpuBusy = false; }, () => { this.gpuBusy = false; });
   }
   private playFrame = -1;
+  private gpuBusy = false;
 
   // ---------- cooking ----------
   resolution(): [number, number] {
@@ -658,7 +665,7 @@ export class Engine {
     const target = ctx.getCurrentTexture();
     const def = id ? getOp(this.project.node(id)?.type ?? '') : null;
     const mode = o.mode === 0 && def?.output === 'field' ? 5 : o.mode;
-    this.viewPass.run(target.createView(), [src], { exposure: o.exposure, mode, tonemap: o.tonemap, checker: 1, encode: 1 },
+    this.viewPass.run(target.createView(), [src], { exposure: o.exposure, mode, tonemap: o.tonemap, checker: 1, encode: 1, rect: o.rect ?? [0, 0, 1, 1] },
       viewport ? [viewport[2], viewport[3]] : [target.width, target.height], { viewport, load });
   }
   configure(canvas: HTMLCanvasElement | OffscreenCanvas): GPUCanvasContext {

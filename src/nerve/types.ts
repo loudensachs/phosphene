@@ -223,7 +223,7 @@ export interface Lane { id: string; node: string; param: string; comp: number }
 /** A frequency band of the music, drawn on the spectrum and usable by name in any expression or modulation. */
 export interface Band { id: string; name: string; lo: number; hi: number; gain: number; floor: number; attack: number; release: number }
 
-export interface Settings { width: number; height: number; /** Optional output dimensions. The rendered frame is stretched to fill them. */ stretchOutput?: { width: number; height: number }; fps: number; bpm: number; duration: number; /** Time of the first downbeat, seconds. */ offset?: number }
+export interface Settings { width: number; height: number; /** Optional output dimensions. The rendered frame is stretched to fill them. */ stretchOutput?: { width: number; height: number }; /** Output crop in 0..1 of the output frame; export, output windows and the viewer are cut to it. */ crop?: { x: number; y: number; w: number; h: number }; fps: number; bpm: number; duration: number; /** Time of the first downbeat, seconds. */ offset?: number }
 
 /** A MIDI file placed on the timeline. */
 export interface MidiClipData { id: string; name: string; path: string; start: number; mute?: boolean }

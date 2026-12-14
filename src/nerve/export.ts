@@ -21,6 +21,8 @@ export interface RenderOpts {
   deep: boolean;
   /** Depth, mattes and tracking: 'exact' waits for every frame's result; 'live' keeps going like the preview (faster, trails). */
   vision?: 'exact' | 'live';
+  /** Encode only this part of the width × height frame, in pixels. Frames handed to the sink are crop.w × crop.h. */
+  crop?: { x: number; y: number; w: number; h: number };
 }
 
 const ACCUM: PassDecl = {
@@ -73,9 +75,10 @@ export function render(engine: Engine, o: RenderOpts, sink: (frame: Uint8Array) 
     const tview = target.createView();
     const acc = [gpu.texture(W, H), gpu.texture(W, H)];
     const accV = acc.map(t => t.createView());
-    const rowBytes = o.width * bpp, padded = Math.ceil(rowBytes / 256) * 256;
-    const buf = dev.createBuffer({ size: padded * o.height, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    const out = new Uint8Array(rowBytes * o.height);
+    const cr = o.crop ?? { x: 0, y: 0, w: o.width, h: o.height };
+    const rowBytes = cr.w * bpp, padded = Math.ceil(rowBytes / 256) * 256;
+    const buf = dev.createBuffer({ size: padded * cr.h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+    const out = new Uint8Array(rowBytes * cr.h);
     const total = Math.max(1, Math.round((o.end - o.start) * o.fps));
     const N = Math.max(1, o.mbSamples | 0);
     const fdt = 1 / o.fps;
@@ -108,12 +111,12 @@ export function render(engine: Engine, o: RenderOpts, sink: (frame: Uint8Array) 
         }
         encode.run(tview, [srcView], { dither: o.deep ? 0 : 0.5 / 255, frame: f }, [o.width, o.height]);
         const enc = dev.createCommandEncoder();
-        enc.copyTextureToBuffer({ texture: target }, { buffer: buf, bytesPerRow: padded }, [o.width, o.height]);
+        enc.copyTextureToBuffer({ texture: target, origin: [cr.x, cr.y] }, { buffer: buf, bytesPerRow: padded }, [cr.w, cr.h]);
         dev.queue.submit([enc.finish()]);
         await buf.mapAsync(GPUMapMode.READ);
         const src = new Uint8Array(buf.getMappedRange());
         if (padded === rowBytes) out.set(src.subarray(0, out.length));
-        else for (let y = 0; y < o.height; y++) out.set(src.subarray(y * padded, y * padded + rowBytes), y * rowBytes);
+        else for (let y = 0; y < cr.h; y++) out.set(src.subarray(y * padded, y * padded + rowBytes), y * rowBytes);
         buf.unmap();
         await sink(out);
         frames++;

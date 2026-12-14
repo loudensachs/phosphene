@@ -1,5 +1,6 @@
 // Document-level commands shared by menus, toolbar, shortcuts and drag-and-drop.
 import { DEFAULT_BANDS } from './Bands';
+import { activeCrop, cropVec } from '../nerve/crop';
 import type { Clip, Doc } from '../nerve/types';
 import { defaultShaper, emptyDoc, uid } from '../nerve/project';
 import { defaultParams, getOp } from '../nerve/registry';
@@ -397,10 +398,11 @@ export function openOutput(id?: string) {
       if (cw < 2 || ch < 2) return;
       if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
       const settings = project.doc.settings;
-      const s = settings.stretchOutput ?? settings, k = Math.min(cw / s.width, ch / s.height);
-      const vw = Math.max(1, Math.floor(s.width * k)), vh = Math.max(1, Math.floor(s.height * k));
+      const s = settings.stretchOutput ?? settings, crop = activeCrop(settings);
+      const sw = s.width * (crop?.w ?? 1), sh = s.height * (crop?.h ?? 1), k = Math.min(cw / sw, ch / sh);
+      const vw = Math.max(1, Math.floor(sw * k)), vh = Math.max(1, Math.floor(sh * k));
       const node = project.node(target) ? target : engine.finalNode();
-      engine.present(ctx, node, { exposure: 0, mode: 0, tonemap: false }, [Math.floor((cw - vw) / 2), Math.floor((ch - vh) / 2), vw, vh]);
+      engine.present(ctx, node, { exposure: 0, mode: 0, tonemap: false, rect: cropVec(crop) }, [Math.floor((cw - vw) / 2), Math.floor((ch - vh) / 2), vw, vh]);
     });
     w.addEventListener('dblclick', () => { void w.document.documentElement.requestFullscreen?.(); });
     w.addEventListener('keydown', e => { if (e.key === 'f') void w.document.documentElement.requestFullscreen?.(); if (e.key === ' ') engine.toggle(); });

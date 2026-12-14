@@ -7,6 +7,7 @@ import { ml } from '../nerve/ml';
 import { Num, Seg, Toggle } from './Fields';
 import { Icon } from './Icon';
 import { host } from './host';
+import { activeCrop, cropPixels } from '../nerve/crop';
 
 const FORMATS = [
   { k: 'h264', label: 'H.264 · MP4', ext: 'mp4', deep: false, note: '8-bit 4:2:0. Plays everywhere; best for social uploads.' },
@@ -39,6 +40,10 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
   const scaled = (size: number) => Math.max(2, Math.round(size * scales[scale] / 2) * 2);
   const renderWidth = scaled(s.width), renderHeight = scaled(s.height);
   const W = scaled(s.stretchOutput?.width ?? s.width), H = scaled(s.stretchOutput?.height ?? s.height);
+  const crop = activeCrop(s);
+  const [useCrop, setUseCrop] = useState(true);
+  const cr = cropPixels(crop && useCrop ? crop : null, W, H);
+  const OW = cr.w, OH = cr.h;
   const MB = [1, 4, 8, 16][mb];
   // export frame rate: the project's, or a lower one (fewer frames to render)
   const RATES = [s.fps, ...[30, 24].filter(r => r < s.fps)];
@@ -46,7 +51,7 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
   const start = range === 2 && region ? region[0] : range === 1 ? Math.min(engine.time, s.duration - 1 / s.fps) : 0, end = range === 2 && region ? Math.min(region[1], s.duration) : s.duration;
   // size estimate: constant-quality encoders spend bits per pixel, so this scales with frame size, rate and length.
   // Real files run from about half this (still, clean pictures) to several times it (grain, glitch, fast motion).
-  const px = W * H * fps, secs = Math.max(0, end - start);
+  const px = OW * OH * fps, secs = Math.max(0, end - start);
   const vbps = f.k === 'prores422hq' ? 220e6 * (px / (1920 * 1080 * 30)) : f.k === 'prores4444' ? 330e6 * (px / (1920 * 1080 * 30)) : px * 0.1 * Math.pow(2, (23 - crf) / 6) * (f.k === 'h265' ? 0.6 : 1);
   const estBytes = ((vbps + (audio && project.doc.audio.length ? (f.ext === 'mov' ? 2304e3 : 320e3) : 0)) * secs) / 8;
   const size = (b: number) => (b >= 1e9 ? `${(b / 1e9).toFixed(b >= 1e10 ? 0 : 1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
@@ -59,7 +64,7 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
   const work = (renderWidth * renderHeight / 1e6) * MB * (ss ? 4 : 1);
   const limits = engine.gpu?.device.limits;
   const maxSide = limits?.maxTextureDimension2D ?? 8192;
-  const readbackBytes = Math.ceil(W * (f.deep ? 8 : 4) / 256) * 256 * H;
+  const readbackBytes = Math.ceil(OW * (f.deep ? 8 : 4) / 256) * 256 * OH;
   const tooLarge = Math.max(W, H, renderWidth * (ss ? 2 : 1), renderHeight * (ss ? 2 : 1)) > maxSide
     || readbackBytes > (limits?.maxBufferSize ?? 256 * 1024 * 1024);
   const learned = (() => { try { return JSON.parse(localStorage.getItem('phos.renderRate') ?? '{}')[mode] as number | undefined; } catch { return undefined; } })();
@@ -82,11 +87,11 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
       }
       setWritten(0); setState({ frame: 0, total: frames, t0: performance.now() });
       await prepareFootage(engine, start, end, (d, n, name) => ui.set({ status: n ? `Preparing footage ${Math.min(n, Math.floor(d) + 1)} of ${n}: ${name}` : 'Rendering' }));
-      const enc = await host.encoder({ path, width: W, height: H, fps, codec: f.k, pixfmt: f.deep ? 'rgba64le' : 'rgba', audioPath, crf });
+      const enc = await host.encoder({ path, width: OW, height: OH, fps, codec: f.k, pixfmt: f.deep ? 'rgba64le' : 'rgba', audioPath, crf });
       if ('error' in enc) { setMsg({ ok: false, text: enc.error }); return; }
       const t0 = performance.now();
       setState({ frame: 0, total: frames, t0 });
-      const h = render(engine, { width: W, height: H, renderSize: [renderWidth, renderHeight], fps, start, end, supersample: ss ? 2 : 1, mbSamples: MB, shutter, deep: f.deep, vision: mode },
+      const h = render(engine, { width: W, height: H, renderSize: [renderWidth, renderHeight], fps, start, end, supersample: ss ? 2 : 1, mbSamples: MB, shutter, deep: f.deep, vision: mode, crop: OW !== W || OH !== H ? cr : undefined },
         fr => enc.write(fr), (frame, total) => { setState(st => st && { ...st, frame, total }); if (frame % 15 === 0) setWritten(host.fileSize(path)); });
       handle.current = h;
       let res;
@@ -115,12 +120,13 @@ export function ExportDialog({ onClose }: { onClose(): void }) {
       <div className="pop" style={{ position: 'static', width: 470 }}>
         <div className="pane-tabs" style={{ height: 34, alignItems: 'center', padding: '0 12px', gap: 8 }}>
           <Icon n="export" /><b style={{ fontSize: 12.5 }}>Export Video</b>
-          <span className="mono dim" style={{ marginLeft: 'auto' }}>{W} × {H} · {fps} fps · {frames} frames</span>
+          <span className="mono dim" style={{ marginLeft: 'auto' }}>{OW} × {OH} · {fps} fps · {frames} frames</span>
         </div>
         <div style={{ padding: '8px 0 4px', opacity: busy ? 0.45 : 1, pointerEvents: busy ? 'none' : undefined }}>
           {row('Format', <select className="sel" style={{ flex: 1 }} value={fmt} onChange={e => setFmt(+e.target.value)}>{FORMATS.map((x, i) => <option key={x.k} value={i}>{x.label}</option>)}</select>)}
           <div className="dim" style={{ padding: '0 14px 6px 138px', fontSize: 10.5 }}>{f.note}</div>
           {row('Size', <Seg options={['Half', 'Project', 'Double']} value={scale} onChange={setScale} />)}
+          {crop && row('Crop', <><Toggle on={useCrop} onChange={setUseCrop} /><span className="mono dim">{useCrop ? `${W} × ${H} → ${OW} × ${OH} at ${cr.x}, ${cr.y}` : `off · full ${W} × ${H}`}</span></>, 'Encode only the crop set in the Viewer (the Crop button). Turn off to export the whole frame.')}
           {s.stretchOutput && row('Stretch', <span className="mono">{renderWidth} × {renderHeight} → {W} × {H}</span>)}
           {RATES.length > 1 && row('Frame rate', <Seg options={RATES.map((r, i) => i ? `${r} fps` : `${r} fps (project)`)} value={Math.min(rateSel, RATES.length - 1)} onChange={setRateSel} />, 'Rendering at a lower frame rate renders fewer frames: 30 fps from a 60 fps project takes about half as long. Animation, cuts and audio stay in time.')}
           {row('Range', <Seg options={region ? ['Whole project', 'From playhead', 'Region'] : ['Whole project', 'From playhead']} value={Math.min(range, region ? 2 : 1)} onChange={setRange} />, 'Right-drag across the timeline to mark a region; a plain right-click clears it.')}

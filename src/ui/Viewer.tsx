@@ -1,5 +1,5 @@
 // Viewer: the displayed node on a stage, through the view transform (exposure, channel isolate, tone map).
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PVec2 } from '../nerve/types';
 import { getOp } from '../nerve/registry';
 import { engine, project, ui, useDoc, useUI } from './state';
@@ -7,6 +7,8 @@ import { Num, Seg } from './Fields';
 import { Icon } from './Icon';
 import { selectedClip, setMotion } from './clipMotion';
 import { motionComp } from '../nerve/motion';
+import { CropOverlay } from './Crop';
+import { activeCrop, cropPixels } from '../nerve/crop';
 
 const MODES = ['RGB', 'R', 'G', 'B', 'A'];
 
@@ -20,6 +22,10 @@ export function Viewer() {
   const node = doc.nodes.find(n => n.id === doc.display);
   const isField = !!node && getOp(node.type)?.output === 'field';
   const [rect, setRect] = useState({ x: 0, y: 0, w: 1, h: 1 });
+  const [cropEdit, setCropEdit] = useState(false);
+  const cropOn = !!activeCrop(doc.settings);
+
+  const doneCrop = useCallback(() => setCropEdit(false), []);
 
   useEffect(() => {
     const cv = ref.current!, box = wrap.current!;
@@ -46,9 +52,10 @@ export function Viewer() {
       engine.present(ctx, project.doc.display, ui.get().viewer);
       if (n++ % 6 === 0) {
         const [rw, rh] = engine.resolution();
-        hud.current!.textContent = settings.stretchOutput
+        const c = activeCrop(settings), cp = c && cropPixels(c, s.width, s.height);
+        hud.current!.textContent = (settings.stretchOutput
           ? `${rw} × ${rh} → ${s.width} × ${s.height}`
-          : `${rw} × ${rh}   ${Math.round(k * (s.width / rw) * dpr * 100)}%`;
+          : `${rw} × ${rh}   ${Math.round(k * (s.width / rw) * dpr * 100)}%`) + (cp ? `   crop ${cp.w} × ${cp.h}` : '');
         hud2.current!.textContent = `${engine.fpsMeasured.toFixed(0)} fps`;
       }
     });
@@ -63,6 +70,8 @@ export function Viewer() {
           <span style={{ width: 58, display: 'flex', flex: 'none' }} title="View exposure in stops — does not affect the render">
             <Num value={v.exposure} min={-6} max={6} step={0.1} unit="ev" def={0} onChange={x => ui.set({ viewer: { ...v, exposure: x } })} />
           </span>
+          <button className={`btn sm${cropEdit || cropOn ? ' on' : ''}`} onClick={() => setCropEdit(x => !x)}
+            title={cropOn ? 'Edit the output crop. Export and output windows use only the crop.' : 'Crop the output: export and output windows use only the part you keep'}>Crop</button>
           <button className={`btn sm${v.tonemap ? ' on' : ''}`} onClick={() => ui.set({ viewer: { ...v, tonemap: !v.tonemap } })} title="ACES tone map for viewing HDR values — does not affect the render">ACES</button>
         </div>
       </div>
@@ -71,6 +80,7 @@ export function Viewer() {
         <div className="hud" ref={hud} /><div className="hud" ref={hud2} />
         <Gizmos rect={rect} />
         <ClipHandles rect={rect} />
+        <CropOverlay rect={rect} edit={cropEdit} onDone={doneCrop} />
       </div>
     </div>
   );
